@@ -88,7 +88,15 @@ class TestFoundryCLI(unittest.TestCase):
     def test_build_index_and_check_freshness(self) -> None:
         self._create_registry_skill("api-contract-check", SKILL_A)
         self.assertEqual(foundry.main(["build-index", str(self.registry_dir)]), 0)
+        checksums_file = self.registry_dir / "CHECKSUMS.sha256"
+        self.assertTrue(checksums_file.is_file())
+        self.assertIn("  skills/api-contract-check\n", checksums_file.read_text(encoding="utf-8"))
         self.assertEqual(foundry.main(["build-index", str(self.registry_dir), "--check"]), 0)
+
+        # Tamper CHECKSUMS.sha256 -> check must detect stale checksum manifest
+        checksums_file.write_text("0" * 64 + "  skills/api-contract-check\n", encoding="utf-8")
+        self.assertEqual(foundry.main(["build-index", str(self.registry_dir), "--check"]), 1)
+        self.assertEqual(foundry.main(["build-index", str(self.registry_dir)]), 0)
 
         # Mutate skill -> check must detect stale index
         sfile = self.registry_dir / "skills" / "api-contract-check" / "SKILL.md"
@@ -171,6 +179,7 @@ class TestFoundryCLI(unittest.TestCase):
         text = out_buf.getvalue()
         self.assertIn("DRY RUN", text)
         self.assertIn("registry/skills/api-contract-check/SKILL.md", text)
+        self.assertIn("registry/CHECKSUMS.sha256", text)
         self.assertNotIn(".foundry-meta.json", text)
 
     def test_telemetry_report_aggregates_friction(self) -> None:
@@ -294,6 +303,55 @@ class TestFoundryCLI(unittest.TestCase):
         self.assertIn("ops@realcorp.io", dry_out)
         self.assertIn("Full Unified Diff", dry_out)
         self.assertIn("+Owner: ops@realcorp.io", dry_out)
+
+    def test_ref_pinned_install_after_head_advances_and_sync_pin_preservation(self) -> None:
+        org_work = self.root / "pin_work"
+        org_work.mkdir()
+        _init_git_repo(org_work)
+        self._create_skill_at(org_work / "registry" / "skills" / "api-contract-check", SKILL_A + "\n3. Pin v1 rule.\n")
+        foundry.main(["build-index", str(org_work / "registry")])
+        subprocess.run(["git", "add", "."], cwd=str(org_work), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "v1"], cwd=str(org_work), check=True, capture_output=True)
+        v1_commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(org_work), check=True, text=True, capture_output=True
+        ).stdout.strip()
+
+        # Advance main to v2 BEFORE installing v1 by --ref
+        (org_work / "registry" / "skills" / "api-contract-check" / "SKILL.md").write_text(
+            SKILL_A + "\n3. Floating v2 rule.\n", encoding="utf-8"
+        )
+        foundry.main(["build-index", str(org_work / "registry")])
+        subprocess.run(["git", "add", "."], cwd=str(org_work), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "v2"], cwd=str(org_work), check=True, capture_output=True)
+
+        org_bare = self.root / "pin.git"
+        subprocess.run(["git", "clone", "--bare", str(org_work), str(org_bare)], check=True, capture_output=True)
+        self.assertEqual(foundry.main(["registry", "add", "pin-org", "--repo", str(org_bare), "--tier", "org"]), 0)
+
+        # Install older commit by --ref even though HEAD has moved to v2
+        self.assertEqual(
+            foundry.main(["install", "api-contract-check", "--registry", "pin-org", "--ref", v1_commit]),
+            0,
+        )
+        installed_dir = self.learned_dir / "skills" / "api-contract-check"
+        meta = json.loads((installed_dir / ".foundry-meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["upstream_commit"], v1_commit)
+        self.assertEqual(meta["upstream_ref"], v1_commit)
+        self.assertTrue(meta["verified_against_manifest"])
+        self.assertIn("Pin v1 rule", (installed_dir / "SKILL.md").read_text(encoding="utf-8"))
+
+        # Normal `sync --apply` must respect CLI pin and keep v1 without failing
+        sync_buf = io.StringIO()
+        with redirect_stdout(sync_buf):
+            self.assertEqual(foundry.main(["sync", "--registry", "pin-org", "--apply"]), 0)
+        self.assertIn("SKIP (pinned)", sync_buf.getvalue())
+        self.assertIn("Pin v1 rule", (installed_dir / "SKILL.md").read_text(encoding="utf-8"))
+
+        # `sync --apply --force` unpins and updates to v2
+        self.assertEqual(foundry.main(["sync", "--registry", "pin-org", "--apply", "--force"]), 0)
+        meta_after = json.loads((installed_dir / ".foundry-meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta_after["upstream_ref"], "")
+        self.assertIn("Floating v2 rule", (installed_dir / "SKILL.md").read_text(encoding="utf-8"))
 
     def _create_skill_at(self, sdir: Path, content: str) -> Path:
         sdir.mkdir(parents=True, exist_ok=True)

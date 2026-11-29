@@ -218,23 +218,45 @@ def build_registry_index(registry_dir: Path) -> dict[str, Any]:
     return {"schemaVersion": 1, "skills": entries}
 
 
+def build_registry_checksums(index_payload: dict[str, Any]) -> str:
+    """Deterministically format registry/CHECKSUMS.sha256 in sha256sum order."""
+    rows = [
+        (str(entry["path"]), str(entry["sha256"]))
+        for entry in index_payload.get("skills", [])
+        if isinstance(entry, dict) and entry.get("path") and entry.get("sha256")
+    ]
+    rows.sort(key=lambda item: item[0])
+    return "".join(f"{sha}  {rel_path}\n" for rel_path, sha in rows)
+
+
 def cmd_build_index(args: argparse.Namespace) -> int:
     reg_dir = Path(args.registry_dir)
     index_path = reg_dir / "index.json"
-    expected = json.dumps(build_registry_index(reg_dir), indent=2) + "\n"
+    checksums_path = reg_dir / "CHECKSUMS.sha256"
+    payload = build_registry_index(reg_dir)
+    expected_index = json.dumps(payload, indent=2) + "\n"
+    expected_checksums = build_registry_checksums(payload)
     if args.check:
         if not index_path.is_file():
             print(f"MISSING: {index_path}", file=sys.stderr)
             return 1
-        actual = index_path.read_text(encoding="utf-8")
-        if actual != expected:
+        actual_index = index_path.read_text(encoding="utf-8")
+        if actual_index != expected_index:
             print(f"STALE: {index_path} does not match registry/skills/. Run foundry.py build-index.", file=sys.stderr)
             return 1
-        print(f"OK: {index_path} is up to date.")
+        if not checksums_path.is_file():
+            print(f"MISSING: {checksums_path}", file=sys.stderr)
+            return 1
+        actual_checksums = checksums_path.read_text(encoding="utf-8")
+        if actual_checksums != expected_checksums:
+            print(f"STALE: {checksums_path} does not match registry/skills/. Run foundry.py build-index.", file=sys.stderr)
+            return 1
+        print(f"OK: {index_path} and {checksums_path} are up to date.")
         return 0
     reg_dir.mkdir(parents=True, exist_ok=True)
-    index_path.write_text(expected, encoding="utf-8")
-    print(f"Wrote {index_path} ({len(json.loads(expected)['skills'])} skills)")
+    index_path.write_text(expected_index, encoding="utf-8")
+    checksums_path.write_text(expected_checksums, encoding="utf-8")
+    print(f"Wrote {index_path} and {checksums_path} ({len(payload['skills'])} skills)")
     return 0
 
 
@@ -356,7 +378,7 @@ def _fetch_registry_index(
 
     if not offline and "://" not in repo and not repo.startswith("/"):
         url = f"https://raw.githubusercontent.com/{repo}/{ref}/registry/index.json"
-        headers = {"User-Agent": "skill-foundry/1.2"}
+        headers = {"User-Agent": "skill-foundry/1.2.1"}
         token = _resolve_auth_token(reg)
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -592,7 +614,7 @@ def _fetch_remote_skill(
     skill_name: str,
     tmp_dir: Path,
     ref_override: str = "",
-) -> tuple[Path, str]:
+) -> tuple[Path, str, dict[str, Any] | None]:
     repo = str(reg.get("repo") or "VAMFI/skill-foundry")
     branch = str(reg.get("branch") or "main")
     pinned_ref = (ref_override or str(reg.get("ref") or "")).strip()
@@ -619,7 +641,20 @@ def _fetch_remote_skill(
     skill_src = clone_dir / "registry" / "skills" / skill_name
     if not (skill_src / "SKILL.md").is_file():
         raise FileNotFoundError(f"Skill '{skill_name}' not found in registry '{reg.get('name')}' ({remote_url}).")
-    return skill_src, commit_sha
+
+    ref_manifest_entry: dict[str, Any] | None = None
+    idx_show = _run_git(clone_dir, ["show", f"{commit_sha}:registry/index.json"], check=False, token=token)
+    if idx_show.returncode == 0 and idx_show.stdout.strip():
+        try:
+            ref_idx = json.loads(idx_show.stdout)
+            ref_manifest_entry = next(
+                (s for s in ref_idx.get("skills", []) if isinstance(s, dict) and s.get("name") == skill_name),
+                None,
+            )
+        except json.JSONDecodeError:
+            pass
+
+    return skill_src, commit_sha, ref_manifest_entry
 
 
 def _select_registry_for_skill(
@@ -685,17 +720,27 @@ def install_skill(
     else:
         reg, manifest_entry = _select_registry_for_skill(cfg, skill_name, registry_name=registry_name)
 
-    expected_hash = (expected_sha256 or (manifest_entry or {}).get("sha256") or "").strip().lower()
+    expected_hash = expected_sha256.strip().lower()
     upstream_commit = ""
 
     with tempfile.TemporaryDirectory(prefix="foundry-install-") as td:
         tmp = Path(td)
         if registry_dir is not None:
+            if not expected_hash:
+                expected_hash = str((manifest_entry or {}).get("sha256") or "").strip().lower()
             src_dir = registry_dir / "skills" / skill_name
             if not (src_dir / "SKILL.md").is_file():
                 raise FileNotFoundError(f"Skill '{skill_name}' not found in {registry_dir / 'skills'}.")
         else:
-            src_dir, upstream_commit = _fetch_remote_skill(reg, skill_name, tmp, ref_override=ref)
+            src_dir, upstream_commit, ref_manifest_entry = _fetch_remote_skill(
+                reg, skill_name, tmp, ref_override=ref
+            )
+            if not expected_hash:
+                if ref.strip():
+                    # Verify ref-pinned installs against the ref's own index.json (if present) rather than default HEAD
+                    expected_hash = str((ref_manifest_entry or {}).get("sha256") or "").strip().lower()
+                else:
+                    expected_hash = str((manifest_entry or {}).get("sha256") or "").strip().lower()
 
         staged = tmp / "staged" / skill_name
         _copy_skill_tree(src_dir, staged, exclude_meta=True)
@@ -864,6 +909,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         baseline_sha = str(meta.get("sha256") or "")
         upstream_sha = str(upstream.get("sha256") or "")
         current_local_sha = compute_skill_sha256(sdir)
+        pinned_ref = str(meta.get("upstream_ref") or "").strip()
+        reg_ref = str(regs_by_name.get(reg_name, {}).get("ref") or "").strip() if reg_dir is None else ""
         if upstream_sha and upstream_sha != baseline_sha:
             diverged = bool(baseline_sha and current_local_sha != baseline_sha)
             updates.append(
@@ -874,6 +921,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
                     "currentLocalSha": current_local_sha,
                     "upstreamSha": upstream_sha,
                     "diverged": diverged,
+                    "pinnedRef": pinned_ref,
+                    "registryRef": reg_ref,
                 }
             )
 
@@ -885,8 +934,14 @@ def cmd_sync(args: argparse.Namespace) -> int:
     for up in updates:
         name = up["name"]
         if not args.apply:
-            tag = "DIVERGED (local evolution + upstream update)" if up["diverged"] else "UPDATE AVAILABLE"
-            print(f"{tag}: {name} [{up['registry']}] ({up['baselineSha'][:8]} -> {up['upstreamSha'][:8]})")
+            if up["pinnedRef"] and not up["registryRef"]:
+                print(
+                    f"PINNED: {name} [{up['registry']}] pinned to '{up['pinnedRef']}' "
+                    f"(upstream has {up['upstreamSha'][:8]}; pass --apply --force to unpin)"
+                )
+            else:
+                tag = "DIVERGED (local evolution + upstream update)" if up["diverged"] else "UPDATE AVAILABLE"
+                print(f"{tag}: {name} [{up['registry']}] ({up['baselineSha'][:8]} -> {up['upstreamSha'][:8]})")
             continue
 
         if (learned_dir / ".git").exists():
@@ -906,12 +961,17 @@ def cmd_sync(args: argparse.Namespace) -> int:
             conflicts += 1
             continue
 
+        if up["pinnedRef"] and not up["registryRef"] and not args.force:
+            print(f"SKIP (pinned): '{name}' is pinned to ref '{up['pinnedRef']}'; pass --apply --force to unpin.")
+            continue
+
         install_skill(
             name,
             cfg,
             registry_dir=reg_dir,
             registry_name=None if reg_dir is not None else up["registry"],
-            expected_sha256=up["upstreamSha"],
+            ref=up["registryRef"],
+            expected_sha256="" if up["registryRef"] else up["upstreamSha"],
             force=True,
         )
         print(f"UPDATED: {name} ({up['upstreamSha'][:8]})")
@@ -1008,8 +1068,9 @@ def cmd_contribute(args: argparse.Namespace) -> int:
         reg_dir = clone_dir / "registry"
         index_payload = build_registry_index(reg_dir)
         (reg_dir / "index.json").write_text(json.dumps(index_payload, indent=2) + "\n", encoding="utf-8")
+        (reg_dir / "CHECKSUMS.sha256").write_text(build_registry_checksums(index_payload), encoding="utf-8")
 
-        _run_git(clone_dir, ["add", f"registry/skills/{args.skill_name}", "registry/index.json"])
+        _run_git(clone_dir, ["add", f"registry/skills/{args.skill_name}", "registry/index.json", "registry/CHECKSUMS.sha256"])
         status = _run_git(clone_dir, ["status", "--short"]).stdout.strip()
         if not status:
             print(f"No upstream changes for '{args.skill_name}'; registry already matches local version.")

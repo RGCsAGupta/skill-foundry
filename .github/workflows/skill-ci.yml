@@ -36,5 +36,5 @@ jobs:
             fi
           done
 
-      - name: Verify registry/index.json freshness
+      - name: Verify registry/index.json & CHECKSUMS.sha256 freshness
         run: python3 plugin/scripts/foundry.py build-index registry --check
