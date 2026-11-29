@@ -88,10 +88,12 @@ DANGEROUS_SHELL_PATTERNS = (
     ),
 )
 
-TEXT_EXTENSIONS = {
-    ".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh", ".bash", ".zsh",
-    ".js", ".ts", ".toml", ".cfg", ".ini", ".csv",
-}
+ALLOWED_BINARY_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".pdf"}
+MAX_BINARY_BYTES = 512 * 1024
+
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+SAFE_EMAIL_DOMAINS = {"example.com", "example.org", "example.net", "local", "localhost"}
+INTERNAL_HOST_RE = re.compile(r"\b[a-z0-9-]+\.(?:local|internal|corp|lan|home\.arpa)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -250,6 +252,49 @@ def validate_support_file_content(
     return _scan_text_hygiene(content, rel_path, strict_community=strict_community)
 
 
+def scan_review_warnings(text: str, label: str) -> list[str]:
+    """Return non-blocking human-review warnings (emails, internal hostnames)."""
+    warnings: list[str] = []
+    for match in EMAIL_RE.finditer(text):
+        domain = match.group(1).lower()
+        if domain not in SAFE_EMAIL_DOMAINS:
+            warnings.append(f"[{label}] Non-placeholder email address found ({match.group(0)}); verify before public sharing.")
+    for match in INTERNAL_HOST_RE.finditer(text):
+        warnings.append(f"[{label}] Internal/local hostname found ({match.group(0)}); verify before public sharing.")
+    return warnings
+
+
+def collect_review_warnings(skill_dir: Path) -> list[str]:
+    """Collect deduplicated review warnings across all UTF-8 files in a skill directory."""
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
+        dp = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname == ".foundry-meta.json" or fname.startswith("."):
+                continue
+            fpath = dp / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                raw = fpath.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                continue
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            rel = fpath.relative_to(skill_dir).as_posix()
+            for w in scan_review_warnings(text, rel):
+                if w not in seen:
+                    seen.add(w)
+                    warnings.append(w)
+    return warnings
+
+
 def validate_skill_content(
     content: str,
     expected_name: str | None = None,
@@ -293,6 +338,7 @@ def validate_skill_content(
         )
 
     errors.extend(_scan_text_hygiene(content, "SKILL.md", strict_community=strict_community))
+    warnings.extend(scan_review_warnings(content, "SKILL.md"))
 
     if skill_dir is not None:
         root = skill_dir.resolve()
@@ -324,15 +370,32 @@ def validate_skill_content(
                 if strict_community and fname.startswith("."):
                     errors.append(f"Hidden dotfile not permitted in community skill: {rel}")
                     continue
-                if fpath.suffix.lower() in TEXT_EXTENSIONS or fpath.suffix == "":
+                try:
+                    raw = fpath.read_bytes()
+                except OSError as exc:
+                    errors.append(f"Cannot read {rel}: {exc}")
+                    continue
+
+                is_binary = b"\x00" in raw[:4096]
+                text: str | None = None
+                if not is_binary:
                     try:
-                        text = fpath.read_text(encoding="utf-8")
+                        text = raw.decode("utf-8")
                     except UnicodeDecodeError:
-                        continue
-                    except OSError as exc:
-                        errors.append(f"Cannot read {rel}: {exc}")
-                        continue
-                    errors.extend(validate_support_file_content(text, rel, strict_community=strict_community))
+                        is_binary = True
+
+                if is_binary:
+                    if strict_community:
+                        ext = fpath.suffix.lower()
+                        if ext not in ALLOWED_BINARY_EXTENSIONS:
+                            errors.append(f"Unexpected binary file in community skill: {rel}")
+                        elif len(raw) > MAX_BINARY_BYTES:
+                            errors.append(f"Binary asset exceeds {MAX_BINARY_BYTES // 1024} KB limit: {rel}")
+                    continue
+
+                assert text is not None
+                errors.extend(validate_support_file_content(text, rel, strict_community=strict_community))
+                warnings.extend(scan_review_warnings(text, rel))
 
     return ValidationResult(
         ok=len(errors) == 0,
