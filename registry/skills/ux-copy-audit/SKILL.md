@@ -59,5 +59,5 @@ Primary-source citations are listed in `references/sources.md`.
 
 - Writing clever, cute, or apologetic error copy that hides what the user must actually do next.
 - Using negative or double-negative button pairs ("Cancel canceling subscription?" -> Yes / No).
-- Blaming the user ("You entered an invalid email") instead of neutral, helpful guidance ("Enter an email like name@company.com").
+- Blaming the user ("You entered an invalid email") instead of neutral, helpful guidance ("Enter an email like name@example.com").
 - Expanding tight 2-word button slots into 8-word sentences that break layout.
