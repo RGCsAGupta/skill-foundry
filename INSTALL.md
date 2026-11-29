@@ -18,23 +18,29 @@ Supported `--harness` targets:
 
 Optional flags:
 - `--opt-in-contribute`: enable opt-in community PR submissions (default: `false`).
-- `--opt-in-auto-sync`: enable opt-in updates for subscribed community skills (default: `false`).
-- `--append-instructions`: idempotently append the compact activation block from `harness/CLAUDE.md` or `harness/AGENTS.md` into `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md` (never modifies them without this flag).
+- `--opt-in-auto-sync`: enable opt-in updates for subscribed skills (default: `false`).
+- `--append-instructions`: idempotently append the compact activation block from `harness/CLAUDE.md` or `harness/AGENTS.md` into `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`.
 
-## 2. Verify Installation
+## 2. Optional: Add a Private Organizational or Partner Registry
 
-Run:
+```bash
+python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py registry add my-org \
+  --repo my-org/agent-skills --tier org --auth-env MY_ORG_SKILLS_TOKEN
+```
+
+## 3. Verify Installation
+
 ```bash
 python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py config --show
-python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py search "app icon" --offline
+python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py search "design" --offline
 ```
 (In Claude/Codex-only installs, use `~/.claude/skills/skill-foundry/scripts/foundry.py` or `~/.codex/skills/skill-foundry/scripts/foundry.py`.)
 
-## 3. Single-Tag Usage in Any Session
+## 4. Single-Tag Usage in Any Session
 
 Invoke `/skill-foundry` (or say *"use skill-foundry"*) before any complex multi-step job.
 
-## 4. Clean Uninstall
+## 5. Clean Uninstall
 
 ```bash
 rm -rf ~/.gemini/config/plugins/skill-foundry ~/.claude/skills/skill-foundry ~/.codex/skills/skill-foundry

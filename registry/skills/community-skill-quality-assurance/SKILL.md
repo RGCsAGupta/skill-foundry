@@ -3,6 +3,7 @@ name: community-skill-quality-assurance
 description: Review, sanitize, test, and improve reusable agent skills before public registry contribution or adoption. Use for new skills, revisions, duplicate detection, portability checks, source verification, regression testing, and publication decisions.
 license: MIT
 metadata:
+  author: "Derek (@MrFreePress)"
   version: "1.0.0"
   tags: [quality-assurance, privacy, security, skills, community, testing]
 ---

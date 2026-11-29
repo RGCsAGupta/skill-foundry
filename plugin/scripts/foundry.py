@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Skill Foundry CLI engine: config, search, install, validate, commit, sync, contribute, index, telemetry."""
+"""Skill Foundry CLI engine: config, federated registries, search, install, validate, commit, sync, contribute, index, telemetry."""
 
 from __future__ import annotations
 
@@ -22,12 +22,22 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from validate_skill import NAME_RE, parse_frontmatter, validate_skill_path  # noqa: E402
+from validate_skill import (  # noqa: E402
+    NAME_RE,
+    collect_review_warnings,
+    parse_frontmatter,
+    validate_skill_path,
+)
 
-
-def _validate_skill_name(skill_name: str) -> None:
-    if not skill_name or not NAME_RE.match(skill_name) or len(skill_name) > 64:
-        raise ValueError(f"Invalid skill name '{skill_name}': must be lowercase kebab-case (1-64 chars).")
+TIER_ORDER: dict[str, int] = {
+    "local": 0,
+    "org": 1,
+    "partner": 2,
+    "commercial": 3,
+    "public": 4,
+}
+REGISTRY_TIERS = ("org", "partner", "commercial", "public")
+MAX_DRY_RUN_DIFF_CHARS = 20000
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "opt_in_contribute": False,
@@ -35,7 +45,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "upstream_repo": "VAMFI/skill-foundry",
     "upstream_branch": "main",
     "learned_skills_dir": "~/.gemini/config/plugins/learned-skills",
+    "registries": [],
 }
+
+
+def _validate_skill_name(skill_name: str) -> None:
+    if not skill_name or not NAME_RE.match(skill_name) or len(skill_name) > 64:
+        raise ValueError(f"Invalid skill name '{skill_name}': must be lowercase kebab-case (1-64 chars).")
+
+
+def _validate_registry_name(name: str) -> None:
+    if not name or not NAME_RE.match(name) or len(name) > 48:
+        raise ValueError(f"Invalid registry name '{name}': must be lowercase kebab-case (1-48 chars).")
 
 
 def get_data_dir() -> Path:
@@ -70,8 +91,54 @@ def save_config(cfg: dict[str, Any]) -> Path:
 
 
 def get_learned_dir(cfg: dict[str, Any]) -> Path:
-    raw = str(cfg.get("learned_skills_dir") or DEFAULT_CONFIG["learned_skills_dir"])
+    env_override = os.environ.get("SKILL_FOUNDRY_LEARNED_DIR", "").strip()
+    raw = env_override or str(cfg.get("learned_skills_dir") or DEFAULT_CONFIG["learned_skills_dir"])
     return Path(os.path.expanduser(raw))
+
+
+def get_registries(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return configured federated registries ordered inward-to-outward by tier."""
+    raw_list = cfg.get("registries")
+    entries: list[dict[str, Any]] = []
+    if isinstance(raw_list, list) and raw_list:
+        for item in raw_list:
+            if not isinstance(item, dict):
+                continue
+            tier = str(item.get("tier") or "public").lower()
+            if tier not in TIER_ORDER or tier == "local":
+                tier = "public"
+            entries.append(
+                {
+                    "name": str(item.get("name") or tier),
+                    "tier": tier,
+                    "repo": str(item.get("repo") or cfg.get("upstream_repo") or "VAMFI/skill-foundry"),
+                    "branch": str(item.get("branch") or "main"),
+                    "ref": str(item.get("ref") or ""),
+                    "auth_env": str(item.get("auth_env") or ""),
+                    "allow_contribute": bool(item.get("allow_contribute", True)),
+                }
+            )
+    if not entries:
+        entries.append(
+            {
+                "name": "public",
+                "tier": "public",
+                "repo": str(cfg.get("upstream_repo") or "VAMFI/skill-foundry"),
+                "branch": str(cfg.get("upstream_branch") or "main"),
+                "ref": "",
+                "auth_env": "",
+                "allow_contribute": True,
+            }
+        )
+    entries.sort(key=lambda r: (TIER_ORDER.get(r["tier"], 4), r["name"]))
+    return entries
+
+
+def _resolve_auth_token(reg: dict[str, Any]) -> str:
+    env_var = str(reg.get("auth_env") or "").strip()
+    if not env_var:
+        return ""
+    return os.environ.get(env_var, "").strip()
 
 
 def _utc_now() -> str:
@@ -128,19 +195,26 @@ def build_registry_index(registry_dir: Path) -> dict[str, Any]:
             tags_raw = meta.get("tags") or nested_meta.get("tags") or []
             tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
             version = str(meta.get("version") or nested_meta.get("version") or "1.0.0")
-            entries.append(
-                {
-                    "name": str(meta.get("name") or skill_dir.name),
-                    "description": str(meta.get("description") or "").strip(),
-                    "version": version,
-                    "tags": tags,
-                    "path": f"skills/{skill_dir.name}",
-                    "lines": len(text.splitlines()),
-                    "has_references": (skill_dir / "references").is_dir(),
-                    "has_scripts": (skill_dir / "scripts").is_dir(),
-                    "sha256": compute_skill_sha256(skill_dir),
-                }
-            )
+            author = str(meta.get("author") or nested_meta.get("author") or "community")
+            license_id = str(meta.get("license") or "MIT")
+            evidence = str(meta.get("evidence") or nested_meta.get("evidence") or "").strip()
+            entry: dict[str, Any] = {
+                "name": str(meta.get("name") or skill_dir.name),
+                "description": str(meta.get("description") or "").strip(),
+                "version": version,
+                "author": author,
+                "license": license_id,
+                "tags": tags,
+                "path": f"skills/{skill_dir.name}",
+                "lines": len(text.splitlines()),
+                "has_references": (skill_dir / "references").is_dir(),
+                "has_sources": (skill_dir / "references" / "sources.md").is_file(),
+                "has_scripts": (skill_dir / "scripts").is_dir(),
+                "sha256": compute_skill_sha256(skill_dir),
+            }
+            if evidence:
+                entry["evidence"] = evidence
+            entries.append(entry)
     return {"schemaVersion": 1, "skills": entries}
 
 
@@ -185,48 +259,136 @@ def cmd_config(args: argparse.Namespace) -> int:
 
     if changed:
         save_config(cfg)
-    elif not get_config_path().is_file() and args.show:
-        pass
 
     print(json.dumps({"configPath": str(get_config_path()), "config": cfg}, indent=2))
     return 0
 
 
-def _fetch_upstream_index(cfg: dict[str, Any], offline: bool = False, registry_file: Path | None = None) -> tuple[dict[str, Any] | None, str]:
+def cmd_registry(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    action = args.reg_action
+    if action == "list":
+        regs = get_registries(cfg)
+        if args.json:
+            print(json.dumps({"registries": regs}, indent=2))
+            return 0
+        for r in regs:
+            pin = f" ref={r['ref']}" if r.get("ref") else ""
+            auth = f" auth_env={r['auth_env']}" if r.get("auth_env") else ""
+            print(f"[{r['tier']}] {r['name']} -> {r['repo']}@{r['branch']}{pin}{auth} (contribute={r['allow_contribute']})")
+        return 0
+
+    if action == "add":
+        try:
+            _validate_registry_name(args.name)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        regs = [r for r in get_registries(cfg) if r["name"] != args.name]
+        regs.append(
+            {
+                "name": args.name,
+                "tier": args.tier,
+                "repo": args.repo.strip(),
+                "branch": args.branch.strip(),
+                "ref": (args.ref or "").strip(),
+                "auth_env": (args.auth_env or "").strip(),
+                "allow_contribute": bool(args.allow_contribute),
+            }
+        )
+        regs.sort(key=lambda r: (TIER_ORDER.get(r["tier"], 4), r["name"]))
+        cfg["registries"] = regs
+        save_config(cfg)
+        print(json.dumps({"registries": regs}, indent=2))
+        return 0
+
+    if action == "remove":
+        regs = [r for r in get_registries(cfg) if r["name"] != args.name]
+        cfg["registries"] = regs
+        save_config(cfg)
+        print(f"Removed registry '{args.name}' (remaining: {len(regs)}).")
+        return 0
+
+    return 1
+
+
+def _registry_cache_path(reg_name: str) -> Path:
+    safe = re.sub(r"[^a-z0-9._-]+", "-", reg_name.lower())
+    return get_data_dir() / "registry-cache" / f"{safe}.json"
+
+
+def _fetch_registry_index(
+    reg: dict[str, Any],
+    offline: bool = False,
+    registry_file: Path | None = None,
+) -> tuple[dict[str, Any] | None, str]:
     if registry_file is not None:
         if registry_file.is_file():
             return json.loads(registry_file.read_text(encoding="utf-8")), f"file:{registry_file}"
         return None, f"missing:{registry_file}"
 
-    cache_path = get_data_dir() / "registry-cache" / "index.json"
-    if not offline:
-        repo = str(cfg.get("upstream_repo") or "VAMFI/skill-foundry")
-        branch = str(cfg.get("upstream_branch") or "main")
-        url = f"https://raw.githubusercontent.com/{repo}/{branch}/registry/index.json"
+    repo = str(reg.get("repo") or "VAMFI/skill-foundry")
+    ref = str(reg.get("ref") or reg.get("branch") or "main")
+    reg_name = str(reg.get("name") or "public")
+
+    # Support local filesystem path or file:// registry repo cleanly (including bare git repos)
+    local_candidate = Path(repo[7:]) if repo.startswith("file://") else Path(repo)
+    if local_candidate.is_dir():
+        idx = local_candidate / "registry" / "index.json"
+        if not idx.is_file():
+            idx = local_candidate / "index.json"
+        if idx.is_file():
+            try:
+                return json.loads(idx.read_text(encoding="utf-8")), f"local:{idx}"
+            except (OSError, json.JSONDecodeError):
+                pass
+        if (local_candidate / "HEAD").is_file():
+            try:
+                res = _run_git(local_candidate, ["show", f"{ref}:registry/index.json"])
+                parsed = json.loads(res.stdout)
+                if isinstance(parsed, dict) and isinstance(parsed.get("skills"), list):
+                    return parsed, f"git:{local_candidate}@{ref}"
+            except (subprocess.CalledProcessError, json.JSONDecodeError, OSError):
+                pass
+
+    cache_path = _registry_cache_path(reg_name)
+    legacy_cache = get_data_dir() / "registry-cache" / "index.json"
+
+    if not offline and "://" not in repo and not repo.startswith("/"):
+        url = f"https://raw.githubusercontent.com/{repo}/{ref}/registry/index.json"
+        headers = {"User-Agent": "skill-foundry/1.2"}
+        token = _resolve_auth_token(reg)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "skill-foundry/1.0"})
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=5) as resp:
                 raw = resp.read().decode("utf-8")
             parsed = json.loads(raw)
             if isinstance(parsed, dict) and isinstance(parsed.get("skills"), list):
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(json.dumps(parsed, indent=2) + "\n", encoding="utf-8")
+                formatted = json.dumps(parsed, indent=2) + "\n"
+                cache_path.write_text(formatted, encoding="utf-8")
+                if reg_name == "public":
+                    legacy_cache.write_text(formatted, encoding="utf-8")
                 return parsed, f"remote:{url}"
         except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
             pass
 
-    if cache_path.is_file():
-        try:
-            return json.loads(cache_path.read_text(encoding="utf-8")), f"cache:{cache_path}"
-        except (OSError, json.JSONDecodeError):
-            pass
+    for cp in (cache_path, legacy_cache if reg_name == "public" else None):
+        if cp is not None and cp.is_file():
+            try:
+                return json.loads(cp.read_text(encoding="utf-8")), f"cache:{cp}"
+            except (OSError, json.JSONDecodeError):
+                pass
 
-    bundled = SCRIPT_DIR.parent.parent / "registry" / "index.json"
-    if bundled.is_file():
-        try:
-            return json.loads(bundled.read_text(encoding="utf-8")), f"bundled:{bundled}"
-        except (OSError, json.JSONDecodeError):
-            pass
+    if reg_name == "public":
+        bundled = SCRIPT_DIR.parent.parent / "registry" / "index.json"
+        if bundled.is_file():
+            try:
+                return json.loads(bundled.read_text(encoding="utf-8")), f"bundled:{bundled}"
+            except (OSError, json.JSONDecodeError):
+                pass
 
     return None, "unavailable"
 
@@ -239,7 +401,11 @@ def _scan_local_skills(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     candidates: list[tuple[str, Path]] = [
         ("learned", learned_dir / "skills"),
         ("workspace", Path.cwd() / ".agents" / "skills"),
+        ("workspace:claude", Path.cwd() / ".claude" / "skills"),
+        ("workspace:cursor", Path.cwd() / ".cursor" / "skills"),
         ("global", Path.home() / ".gemini" / "config" / "skills"),
+        ("claude", Path.home() / ".claude" / "skills"),
+        ("codex", Path.home() / ".codex" / "skills"),
     ]
     plugins_dir = Path.home() / ".gemini" / "config" / "plugins"
     if plugins_dir.is_dir():
@@ -271,6 +437,7 @@ def _scan_local_skills(cfg: dict[str, Any]) -> list[dict[str, Any]]:
                     "description": str(meta.get("description") or "").strip(),
                     "tags": tags,
                     "source": source,
+                    "tier": "local",
                     "path": str(sdir),
                 }
             )
@@ -298,21 +465,50 @@ def cmd_search(args: argparse.Namespace) -> int:
     local_skills = _scan_local_skills(cfg)
 
     reg_file = Path(args.registry_file) if args.registry_file else None
-    reg_data, reg_origin = _fetch_upstream_index(cfg, offline=args.offline, registry_file=reg_file)
     reg_skills: list[dict[str, Any]] = []
-    if reg_data and isinstance(reg_data.get("skills"), list):
-        for item in reg_data["skills"]:
-            if isinstance(item, dict):
-                reg_skills.append(
-                    {
-                        "name": item.get("name", ""),
-                        "description": item.get("description", ""),
-                        "tags": item.get("tags", []),
-                        "source": "community-registry",
-                        "path": item.get("path", ""),
-                        "version": item.get("version", "1.0.0"),
-                    }
-                )
+    origins: dict[str, str] = {}
+
+    if reg_file is not None:
+        reg_data, reg_origin = _fetch_registry_index({"name": "custom", "tier": "public"}, offline=True, registry_file=reg_file)
+        origins["custom"] = reg_origin
+        if reg_data and isinstance(reg_data.get("skills"), list):
+            for item in reg_data["skills"]:
+                if isinstance(item, dict):
+                    reg_skills.append(
+                        {
+                            "name": item.get("name", ""),
+                            "description": item.get("description", ""),
+                            "tags": item.get("tags", []),
+                            "source": "registry:custom",
+                            "registry": "custom",
+                            "tier": "public",
+                            "path": item.get("path", ""),
+                            "version": item.get("version", "1.0.0"),
+                            "sha256": item.get("sha256", ""),
+                            "evidence": item.get("evidence", ""),
+                        }
+                    )
+    else:
+        for reg in get_registries(cfg):
+            reg_data, reg_origin = _fetch_registry_index(reg, offline=args.offline)
+            origins[reg["name"]] = reg_origin
+            if reg_data and isinstance(reg_data.get("skills"), list):
+                for item in reg_data["skills"]:
+                    if isinstance(item, dict):
+                        reg_skills.append(
+                            {
+                                "name": item.get("name", ""),
+                                "description": item.get("description", ""),
+                                "tags": item.get("tags", []),
+                                "source": f"registry:{reg['name']} ({reg['tier']})",
+                                "registry": reg["name"],
+                                "tier": reg["tier"],
+                                "path": item.get("path", ""),
+                                "version": item.get("version", "1.0.0"),
+                                "sha256": item.get("sha256", ""),
+                                "evidence": item.get("evidence", ""),
+                            }
+                        )
 
     matches: list[dict[str, Any]] = []
     for item in local_skills + reg_skills:
@@ -322,25 +518,35 @@ def cmd_search(args: argparse.Namespace) -> int:
             item_copy["score"] = sc
             matches.append(item_copy)
 
-    matches.sort(key=lambda x: (-int(x["score"]), str(x["name"])))
+    matches.sort(key=lambda x: (-int(x["score"]), TIER_ORDER.get(str(x.get("tier") or "public"), 4), str(x["name"])))
 
     if args.json:
-        print(json.dumps({"query": args.query, "registryOrigin": reg_origin, "matches": matches}, indent=2))
+        print(json.dumps({"query": args.query, "registryOrigins": origins, "matches": matches}, indent=2))
         return 0
 
     if not matches:
-        print(f"No matching local or community skills found for {args.query!r} (registry: {reg_origin}).")
+        print(f"No matching local or federated registry skills found for {args.query!r}.")
         return 0
 
     for m in matches:
-        print(f"[{m['source']}] {m['name']} (score={m['score']}) -> {m['path']}")
+        ev = f" | evidence: {m['evidence']}" if m.get("evidence") else ""
+        print(f"[{m['source']}] {m['name']} (score={m['score']}) -> {m['path']}{ev}")
         print(f"  {m['description']}")
     return 0
 
 
-def _run_git(cwd: Path, git_args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run_git(
+    cwd: Path,
+    git_args: list[str],
+    check: bool = True,
+    token: str = "",
+) -> subprocess.CompletedProcess[str]:
+    cmd = ["git"]
+    if token:
+        cmd.extend(["-c", f"http.extraheader=Authorization: Bearer {token}"])
+    cmd.extend(git_args)
     return subprocess.run(
-        ["git", *git_args],
+        cmd,
         cwd=str(cwd),
         text=True,
         capture_output=True,
@@ -377,28 +583,75 @@ def _copy_skill_tree(src: Path, dst: Path, exclude_meta: bool = False) -> None:
             shutil.copy2(fpath, dst / rel_root / fname)
 
 
-def _fetch_remote_skill(cfg: dict[str, Any], skill_name: str, tmp_dir: Path) -> Path:
-    repo = str(cfg.get("upstream_repo") or "VAMFI/skill-foundry")
-    branch = str(cfg.get("upstream_branch") or "main")
-    remote_url = repo if ("://" in repo or repo.startswith("/")) else f"https://github.com/{repo}.git"
+def _remote_url_for_repo(repo: str) -> str:
+    return repo if ("://" in repo or repo.startswith("/")) else f"https://github.com/{repo}.git"
+
+
+def _fetch_remote_skill(
+    reg: dict[str, Any],
+    skill_name: str,
+    tmp_dir: Path,
+    ref_override: str = "",
+) -> tuple[Path, str]:
+    repo = str(reg.get("repo") or "VAMFI/skill-foundry")
+    branch = str(reg.get("branch") or "main")
+    pinned_ref = (ref_override or str(reg.get("ref") or "")).strip()
+    token = _resolve_auth_token(reg)
+    remote_url = _remote_url_for_repo(repo)
     clone_dir = tmp_dir / "upstream"
-    subprocess.run(
-        ["git", "clone", "--depth", "1", "--branch", branch, "--filter=blob:none", "--sparse", remote_url, str(clone_dir)],
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    _run_git(clone_dir, ["sparse-checkout", "set", f"registry/skills/{skill_name}"])
+
+    clone_args = ["clone", "--depth", "1", "--filter=blob:none", "--sparse", remote_url, str(clone_dir)]
+    if not pinned_ref:
+        clone_args = ["clone", "--depth", "1", "--branch", branch, "--filter=blob:none", "--sparse", remote_url, str(clone_dir)]
+
+    cmd = ["git"]
+    if token:
+        cmd.extend(["-c", f"http.extraheader=Authorization: Bearer {token}"])
+    cmd.extend(clone_args)
+    subprocess.run(cmd, text=True, capture_output=True, check=True)
+
+    if pinned_ref:
+        _run_git(clone_dir, ["fetch", "--depth", "1", "origin", pinned_ref], token=token)
+        _run_git(clone_dir, ["checkout", "FETCH_HEAD"])
+
+    _run_git(clone_dir, ["sparse-checkout", "set", f"registry/skills/{skill_name}"], token=token)
+    commit_sha = _run_git(clone_dir, ["rev-parse", "HEAD"]).stdout.strip()
     skill_src = clone_dir / "registry" / "skills" / skill_name
     if not (skill_src / "SKILL.md").is_file():
-        raise FileNotFoundError(f"Skill '{skill_name}' not found in upstream registry ({remote_url}).")
-    return skill_src
+        raise FileNotFoundError(f"Skill '{skill_name}' not found in registry '{reg.get('name')}' ({remote_url}).")
+    return skill_src, commit_sha
+
+
+def _select_registry_for_skill(
+    cfg: dict[str, Any],
+    skill_name: str,
+    registry_name: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    regs = get_registries(cfg)
+    if registry_name:
+        for r in regs:
+            if r["name"] == registry_name:
+                idx, _ = _fetch_registry_index(r, offline=False)
+                entry = next((s for s in (idx or {}).get("skills", []) if isinstance(s, dict) and s.get("name") == skill_name), None)
+                return r, entry
+        raise FileNotFoundError(f"Configured registry '{registry_name}' not found.")
+
+    for r in regs:
+        idx, _ = _fetch_registry_index(r, offline=False)
+        entry = next((s for s in (idx or {}).get("skills", []) if isinstance(s, dict) and s.get("name") == skill_name), None)
+        if entry is not None:
+            return r, entry
+
+    return regs[0], None
 
 
 def install_skill(
     skill_name: str,
     cfg: dict[str, Any],
     registry_dir: Path | None = None,
+    registry_name: str | None = None,
+    ref: str = "",
+    expected_sha256: str = "",
     force: bool = False,
 ) -> Path:
     _validate_skill_name(skill_name)
@@ -407,6 +660,34 @@ def install_skill(
     if dest_dir.exists() and not force:
         raise FileExistsError(f"Skill '{skill_name}' already exists at {dest_dir}. Pass --force to overwrite.")
 
+    reg: dict[str, Any]
+    manifest_entry: dict[str, Any] | None = None
+    if registry_dir is not None:
+        reg = {
+            "name": registry_name or "local-dir",
+            "tier": "local",
+            "repo": str(registry_dir),
+            "branch": "main",
+            "ref": ref,
+            "auth_env": "",
+            "allow_contribute": False,
+        }
+        idx_file = registry_dir / "index.json"
+        if idx_file.is_file():
+            try:
+                idx = json.loads(idx_file.read_text(encoding="utf-8"))
+                manifest_entry = next(
+                    (s for s in idx.get("skills", []) if isinstance(s, dict) and s.get("name") == skill_name),
+                    None,
+                )
+            except (OSError, json.JSONDecodeError):
+                pass
+    else:
+        reg, manifest_entry = _select_registry_for_skill(cfg, skill_name, registry_name=registry_name)
+
+    expected_hash = (expected_sha256 or (manifest_entry or {}).get("sha256") or "").strip().lower()
+    upstream_commit = ""
+
     with tempfile.TemporaryDirectory(prefix="foundry-install-") as td:
         tmp = Path(td)
         if registry_dir is not None:
@@ -414,7 +695,7 @@ def install_skill(
             if not (src_dir / "SKILL.md").is_file():
                 raise FileNotFoundError(f"Skill '{skill_name}' not found in {registry_dir / 'skills'}.")
         else:
-            src_dir = _fetch_remote_skill(cfg, skill_name, tmp)
+            src_dir, upstream_commit = _fetch_remote_skill(reg, skill_name, tmp, ref_override=ref)
 
         staged = tmp / "staged" / skill_name
         _copy_skill_tree(src_dir, staged, exclude_meta=True)
@@ -422,7 +703,12 @@ def install_skill(
         if not res.ok:
             raise ValueError("Community skill failed strict validation:\n- " + "\n- ".join(res.errors))
 
-        sha = compute_skill_sha256(staged)
+        actual_sha = compute_skill_sha256(staged)
+        if expected_hash and actual_sha != expected_hash:
+            raise ValueError(
+                f"Integrity check failed for '{skill_name}': expected sha256 {expected_hash}, got {actual_sha}."
+            )
+
         nested = res.meta.get("metadata") if isinstance(res.meta.get("metadata"), dict) else {}
         version = str(res.meta.get("version") or nested.get("version") or "1.0.0")
 
@@ -430,11 +716,16 @@ def install_skill(
         _copy_skill_tree(staged, dest_dir, exclude_meta=True)
         meta_payload = {
             "name": skill_name,
-            "source": "community-registry",
-            "upstream_repo": str(cfg.get("upstream_repo") or "VAMFI/skill-foundry"),
-            "upstream_branch": str(cfg.get("upstream_branch") or "main"),
+            "source": f"registry:{reg['name']}",
+            "upstream_registry": reg["name"],
+            "upstream_tier": reg["tier"],
+            "upstream_repo": str(reg["repo"]),
+            "upstream_branch": str(reg["branch"]),
+            "upstream_ref": ref or str(reg.get("ref") or ""),
+            "upstream_commit": upstream_commit,
             "version": version,
-            "sha256": sha,
+            "sha256": actual_sha,
+            "verified_against_manifest": bool(expected_hash),
             "installed_at": _utc_now(),
         }
         (dest_dir / ".foundry-meta.json").write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8")
@@ -442,7 +733,7 @@ def install_skill(
     _commit_learned_repo(
         learned_dir,
         [f"skills/{skill_name}"],
-        f"feat(skill): install {skill_name} from community registry",
+        f"feat(skill): install {skill_name} from {reg['name']} registry",
     )
     return dest_dir
 
@@ -451,7 +742,15 @@ def cmd_install(args: argparse.Namespace) -> int:
     cfg = load_config()
     reg_dir = Path(args.registry_dir) if args.registry_dir else None
     try:
-        dest = install_skill(args.skill_name, cfg, registry_dir=reg_dir, force=args.force)
+        dest = install_skill(
+            args.skill_name,
+            cfg,
+            registry_dir=reg_dir,
+            registry_name=args.registry,
+            ref=args.ref or "",
+            expected_sha256=args.expected_sha256 or "",
+            force=args.force,
+        )
     except (FileExistsError, FileNotFoundError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -465,6 +764,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
         print(json.dumps(res.to_dict(), indent=2))
     elif res.ok:
         print(f"PASS: {res.meta.get('name', Path(args.path).name)} ({res.line_count} lines)")
+        for w in res.warnings:
+            print(f"  WARN: {w}")
     else:
         print(f"FAIL: {args.path}", file=sys.stderr)
         for err in res.errors:
@@ -518,13 +819,28 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return 0
 
     reg_dir = Path(args.registry_dir) if args.registry_dir else None
-    reg_file = (reg_dir / "index.json") if reg_dir else None
-    reg_data, origin = _fetch_upstream_index(cfg, offline=False, registry_file=reg_file)
-    if not reg_data:
-        print(f"Unable to fetch upstream registry index ({origin}).", file=sys.stderr)
-        return 1
+    regs_by_name = {r["name"]: r for r in get_registries(cfg)}
+    index_cache: dict[str, dict[str, Any]] = {}
 
-    index_map = {item["name"]: item for item in reg_data.get("skills", []) if isinstance(item, dict) and "name" in item}
+    if reg_dir is not None:
+        idx_file = reg_dir / "index.json"
+        if not idx_file.is_file():
+            print(f"Missing registry index: {idx_file}", file=sys.stderr)
+            return 1
+        data = json.loads(idx_file.read_text(encoding="utf-8"))
+        index_cache["__custom__"] = {
+            item["name"]: item for item in data.get("skills", []) if isinstance(item, dict) and "name" in item
+        }
+    else:
+        for reg_name, reg in regs_by_name.items():
+            if args.registry and reg_name != args.registry:
+                continue
+            reg_data, _origin = _fetch_registry_index(reg, offline=False)
+            if reg_data:
+                index_cache[reg_name] = {
+                    item["name"]: item for item in reg_data.get("skills", []) if isinstance(item, dict) and "name" in item
+                }
+
     updates: list[dict[str, Any]] = []
     for sdir in sorted((d for d in skills_dir.iterdir() if d.is_dir()), key=lambda d: d.name):
         meta_file = sdir / ".foundry-meta.json"
@@ -534,29 +850,73 @@ def cmd_sync(args: argparse.Namespace) -> int:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        upstream = index_map.get(sdir.name)
+
+        reg_name = str(meta.get("upstream_registry") or "public")
+        if args.registry and reg_name != args.registry:
+            continue
+        imap = index_cache.get("__custom__") if reg_dir is not None else index_cache.get(reg_name)
+        if not imap:
+            continue
+        upstream = imap.get(sdir.name)
         if not upstream:
             continue
-        if upstream.get("sha256") and upstream["sha256"] != meta.get("sha256"):
-            updates.append({"name": sdir.name, "localSha": meta.get("sha256"), "upstreamSha": upstream["sha256"]})
+
+        baseline_sha = str(meta.get("sha256") or "")
+        upstream_sha = str(upstream.get("sha256") or "")
+        current_local_sha = compute_skill_sha256(sdir)
+        if upstream_sha and upstream_sha != baseline_sha:
+            diverged = bool(baseline_sha and current_local_sha != baseline_sha)
+            updates.append(
+                {
+                    "name": sdir.name,
+                    "registry": reg_name,
+                    "baselineSha": baseline_sha,
+                    "currentLocalSha": current_local_sha,
+                    "upstreamSha": upstream_sha,
+                    "diverged": diverged,
+                }
+            )
 
     if not updates:
-        print(f"All subscribed skills are up to date (source: {origin}).")
+        print("All subscribed skills are up to date.")
         return 0
 
+    conflicts = 0
     for up in updates:
         name = up["name"]
         if not args.apply:
-            print(f"UPDATE AVAILABLE: {name} ({str(up['localSha'])[:8]} -> {str(up['upstreamSha'])[:8]})")
+            tag = "DIVERGED (local evolution + upstream update)" if up["diverged"] else "UPDATE AVAILABLE"
+            print(f"{tag}: {name} [{up['registry']}] ({up['baselineSha'][:8]} -> {up['upstreamSha'][:8]})")
             continue
+
         if (learned_dir / ".git").exists():
             dirty = _run_git(learned_dir, ["status", "--porcelain", f"skills/{name}"]).stdout.strip()
             if dirty:
                 print(f"SKIP {name}: uncommitted local modifications exist.", file=sys.stderr)
+                conflicts += 1
                 continue
-        install_skill(name, cfg, registry_dir=reg_dir, force=True)
-        print(f"UPDATED: {name}")
-    return 0
+
+        if up["diverged"] and not args.force:
+            print(
+                f"CONFLICT (local evolution): '{name}' has committed local changes ({up['currentLocalSha'][:8]}) "
+                f"diverging from installed baseline ({up['baselineSha'][:8]}). "
+                f"Run `foundry.py contribute {name} --dry-run` or re-run with `--apply --force`.",
+                file=sys.stderr,
+            )
+            conflicts += 1
+            continue
+
+        install_skill(
+            name,
+            cfg,
+            registry_dir=reg_dir,
+            registry_name=None if reg_dir is not None else up["registry"],
+            expected_sha256=up["upstreamSha"],
+            force=True,
+        )
+        print(f"UPDATED: {name} ({up['upstreamSha'][:8]})")
+
+    return 1 if conflicts else 0
 
 
 def cmd_contribute(args: argparse.Namespace) -> int:
@@ -565,6 +925,7 @@ def cmd_contribute(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
     cfg = load_config()
     if not (cfg.get("opt_in_contribute") or args.confirm):
         print(
@@ -587,19 +948,51 @@ def cmd_contribute(args: argparse.Namespace) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    repo = str(cfg.get("upstream_repo") or "VAMFI/skill-foundry")
-    branch_base = str(cfg.get("upstream_branch") or "main")
-    remote_url = args.remote or (repo if ("://" in repo or repo.startswith("/")) else f"https://github.com/{repo}.git")
+    regs = get_registries(cfg)
+    target_reg: dict[str, Any] | None = None
+    if args.target:
+        target_reg = next((r for r in regs if r["name"] == args.target), None)
+        if target_reg is None:
+            print(f"Target registry '{args.target}' not found in config.", file=sys.stderr)
+            return 1
+    else:
+        target_reg = next((r for r in regs if r.get("allow_contribute", True)), regs[-1])
+
+    if not target_reg.get("allow_contribute", True):
+        print(f"Target registry '{target_reg['name']}' has allow_contribute=false.", file=sys.stderr)
+        return 1
+
+    meta_file = skill_dir / ".foundry-meta.json"
+    if meta_file.is_file():
+        try:
+            local_meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            src_tier = str(local_meta.get("upstream_tier") or "public").lower()
+            tgt_tier = str(target_reg.get("tier") or "public").lower()
+            if src_tier in ("org", "partner", "commercial") and TIER_ORDER.get(tgt_tier, 4) > TIER_ORDER.get(src_tier, 4):
+                if not args.confirm:
+                    print(
+                        f"Sovereignty guard: '{args.skill_name}' originated in tier '{src_tier}' and cannot be "
+                        f"promoted outward to '{tgt_tier}' without explicit `--confirm`.",
+                        file=sys.stderr,
+                    )
+                    return 1
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    review_warnings = collect_review_warnings(skill_dir)
+    repo = str(target_reg.get("repo") or "VAMFI/skill-foundry")
+    branch_base = str(target_reg.get("branch") or "main")
+    token = _resolve_auth_token(target_reg)
+    remote_url = args.remote or _remote_url_for_repo(repo)
 
     with tempfile.TemporaryDirectory(prefix="foundry-contrib-") as td:
         clone_dir = Path(td) / "repo"
         try:
-            subprocess.run(
-                ["git", "clone", "--depth", "1", "--branch", branch_base, remote_url, str(clone_dir)],
-                text=True,
-                capture_output=True,
-                check=True,
-            )
+            clone_cmd = ["git"]
+            if token and not args.remote:
+                clone_cmd.extend(["-c", f"http.extraheader=Authorization: Bearer {token}"])
+            clone_cmd.extend(["clone", "--depth", "1", "--branch", branch_base, remote_url, str(clone_dir)])
+            subprocess.run(clone_cmd, text=True, capture_output=True, check=True)
         except subprocess.CalledProcessError as exc:
             print(f"Failed cloning upstream {remote_url}: {exc.stderr.strip()}", file=sys.stderr)
             return 1
@@ -623,10 +1016,12 @@ def cmd_contribute(args: argparse.Namespace) -> int:
             return 0
 
         diff_stat = _run_git(clone_dir, ["diff", "--cached", "--stat"]).stdout.strip()
+        full_diff = _run_git(clone_dir, ["diff", "--cached"]).stdout
         action = "Update" if is_update else "Add"
         pr_title = f"skill({args.skill_name}): {action.lower()} {args.skill_name}"
         pr_body = (
             f"## {action} Community Skill: `{args.skill_name}`\n\n"
+            f"- **Target Registry:** `{target_reg['name']}` (tier: `{target_reg['tier']}`)\n"
             f"- **Validation:** `validate_skill.py --strict-community` passed ({res.line_count} lines)\n"
             f"- **Description:** {res.meta.get('description', '')}\n\n"
             "### Changed Files\n```text\n"
@@ -635,15 +1030,25 @@ def cmd_contribute(args: argparse.Namespace) -> int:
         )
 
         if args.dry_run:
-            print(f"DRY RUN — Ready to open PR on {remote_url} (branch {pr_branch})")
-            print(f"Title: {pr_title}\n")
+            print(f"DRY RUN — Ready to open PR on {remote_url} (registry={target_reg['name']}, tier={target_reg['tier']}, branch={pr_branch})")
+            if review_warnings:
+                print("\nHUMAN REVIEW WARNINGS:")
+                for w in review_warnings:
+                    print(f"  - {w}")
+            print(f"\nTitle: {pr_title}\n")
             print(pr_body)
+            print("### Full Unified Diff (Staged)")
+            if len(full_diff) > MAX_DRY_RUN_DIFF_CHARS:
+                print(full_diff[:MAX_DRY_RUN_DIFF_CHARS])
+                print(f"\n... [diff truncated at {MAX_DRY_RUN_DIFF_CHARS} chars; total {len(full_diff)} chars]")
+            else:
+                print(full_diff)
             return 0
 
         _run_git(clone_dir, ["commit", "-m", pr_title])
         head_ref = pr_branch
         try:
-            _run_git(clone_dir, ["push", "-u", "origin", pr_branch])
+            _run_git(clone_dir, ["push", "-u", "origin", pr_branch], token="" if args.remote else token)
         except subprocess.CalledProcessError as push_exc:
             if args.remote:
                 print(f"Failed pushing to {remote_url}: {push_exc.stderr.strip()}", file=sys.stderr)
@@ -665,6 +1070,9 @@ def cmd_contribute(args: argparse.Namespace) -> int:
                 )
                 _run_git(clone_dir, ["push", "-u", "fork", pr_branch])
                 head_ref = f"{gh_user}:{pr_branch}" if gh_user else pr_branch
+            except FileNotFoundError:
+                print("GitHub CLI (`gh`) not found; install `gh` or push a fork PR manually.", file=sys.stderr)
+                return 1
             except subprocess.CalledProcessError as fork_exc:
                 err_detail = (fork_exc.stderr or push_exc.stderr or "").strip()
                 print(f"Failed pushing branch ({pr_branch}) to origin or fork: {err_detail}", file=sys.stderr)
@@ -679,6 +1087,9 @@ def cmd_contribute(args: argparse.Namespace) -> int:
                 check=True,
             )
             print(pr.stdout.strip())
+        except FileNotFoundError:
+            print(f"Branch pushed ({head_ref}), but GitHub CLI (`gh`) was not found to create the PR.", file=sys.stderr)
+            return 1
         except subprocess.CalledProcessError as exc:
             print(f"Branch pushed ({head_ref}), but `gh pr create` failed: {exc.stderr.strip()}", file=sys.stderr)
             return 1
@@ -770,16 +1181,37 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--learned-dir")
     c.set_defaults(func=cmd_config)
 
-    s = sub.add_parser("search", help="Search local and community registry skills")
+    reg = sub.add_parser("registry", help="Manage federated skill registries (org, partner, commercial, public)")
+    reg_sub = reg.add_subparsers(dest="reg_action", required=True)
+    rl = reg_sub.add_parser("list", help="List configured federated registries")
+    rl.add_argument("--json", action="store_true")
+    rl.set_defaults(func=cmd_registry)
+    ra = reg_sub.add_parser("add", help="Add or update a federated registry")
+    ra.add_argument("name")
+    ra.add_argument("--repo", required=True)
+    ra.add_argument("--tier", choices=REGISTRY_TIERS, required=True)
+    ra.add_argument("--branch", default="main")
+    ra.add_argument("--ref", default="")
+    ra.add_argument("--auth-env", default="")
+    ra.add_argument("--allow-contribute", type=_parse_bool, default=True)
+    ra.set_defaults(func=cmd_registry)
+    rr = reg_sub.add_parser("remove", help="Remove a configured federated registry")
+    rr.add_argument("name")
+    rr.set_defaults(func=cmd_registry)
+
+    s = sub.add_parser("search", help="Search local and federated registry skills")
     s.add_argument("query")
     s.add_argument("--json", action="store_true")
     s.add_argument("--offline", action="store_true")
     s.add_argument("--registry-file")
     s.set_defaults(func=cmd_search)
 
-    i = sub.add_parser("install", help="Selectively install a skill from the community registry")
+    i = sub.add_parser("install", help="Selectively install a skill with SHA-256 verification")
     i.add_argument("skill_name")
+    i.add_argument("--registry")
     i.add_argument("--registry-dir")
+    i.add_argument("--ref", default="")
+    i.add_argument("--expected-sha256", default="")
     i.add_argument("--force", action="store_true")
     i.set_defaults(func=cmd_install)
 
@@ -796,13 +1228,16 @@ def build_parser() -> argparse.ArgumentParser:
     cm.add_argument("--evidence")
     cm.set_defaults(func=cmd_commit)
 
-    sy = sub.add_parser("sync", help="Check or apply updates for subscribed community skills")
+    sy = sub.add_parser("sync", help="Check or safely apply updates for subscribed skills")
+    sy.add_argument("--registry")
     sy.add_argument("--registry-dir")
     sy.add_argument("--apply", action="store_true")
+    sy.add_argument("--force", action="store_true")
     sy.set_defaults(func=cmd_sync)
 
-    co = sub.add_parser("contribute", help="Opt-in sanitized PR submission to upstream registry")
+    co = sub.add_parser("contribute", help="Opt-in sanitized PR submission to a target registry")
     co.add_argument("skill_name")
+    co.add_argument("--target")
     co.add_argument("--dry-run", action="store_true")
     co.add_argument("--confirm", action="store_true")
     co.add_argument("--remote")

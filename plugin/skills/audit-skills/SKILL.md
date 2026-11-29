@@ -31,7 +31,7 @@ Keep the local skill library sharp, lean, and aligned with the community registr
 3. **Validate Library Hygiene:**
    - Run `foundry.py validate` on every directory in `~/.gemini/config/plugins/learned-skills/skills/`.
 4. **Identify Promotion Candidates:**
-   - Surface proven, low-friction learned skills that passed multiple runs and ask or run `contribute-skill` (if opted in) to share them with the community registry.
+   - Surface proven, low-friction learned skills that passed multiple runs, run them through `community-skill-quality-assurance` (duplicate/source/behavior QA), and ask or run `contribute-skill` (if opted in) to share them with the community registry.
 
 ## Verification Gate
 

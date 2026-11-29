@@ -204,6 +204,105 @@ class TestFoundryCLI(unittest.TestCase):
         self.assertIn("--harness", res.stdout)
         self.assertIn("--append-instructions", res.stdout)
 
+    def test_federated_registry_search_install_pinning_and_sync_divergence(self) -> None:
+        # Prepare two federated registries: org (bare git) and public (dir)
+        org_work = self.root / "org_work"
+        org_work.mkdir()
+        _init_git_repo(org_work)
+        self._create_skill_at(org_work / "registry" / "skills" / "api-contract-check", SKILL_A + "\n3. Org SLA gate.\n")
+        foundry.main(["build-index", str(org_work / "registry")])
+        subprocess.run(["git", "add", "."], cwd=str(org_work), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "v1 org skill"], cwd=str(org_work), check=True, capture_output=True)
+        pinned_commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(org_work), check=True, text=True, capture_output=True
+        ).stdout.strip()
+
+        org_bare = self.root / "org.git"
+        subprocess.run(["git", "clone", "--bare", str(org_work), str(org_bare)], check=True, capture_output=True)
+
+        self._create_registry_skill("api-contract-check", SKILL_A)
+        foundry.main(["build-index", str(self.registry_dir)])
+
+        # Register federated org registry + local public dir registry
+        self.assertEqual(
+            foundry.main(["registry", "add", "acme-org", "--repo", str(org_bare), "--tier", "org"]),
+            0,
+        )
+        self.assertEqual(
+            foundry.main(["registry", "add", "local-pub", "--repo", str(self.registry_dir.parent), "--tier", "public"]),
+            0,
+        )
+
+        # Inward-to-outward search: org tier beats public tier on score ties
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(foundry.main(["search", "openapi", "--json", "--offline"]), 0)
+        matches = json.loads(buf.getvalue())["matches"]
+        reg_matches = [m for m in matches if m.get("registry") in ("acme-org", "local-pub")]
+        self.assertEqual(reg_matches[0]["registry"], "acme-org")
+
+        # Install fails closed on --expected-sha256 mismatch
+        self.assertEqual(
+            foundry.main(["install", "api-contract-check", "--registry", "acme-org", "--ref", pinned_commit, "--expected-sha256", "0" * 64]),
+            1,
+        )
+        # Install succeeds with pinned commit SHA
+        self.assertEqual(
+            foundry.main(["install", "api-contract-check", "--registry", "acme-org", "--ref", pinned_commit]),
+            0,
+        )
+        installed_dir = self.learned_dir / "skills" / "api-contract-check"
+        meta = json.loads((installed_dir / ".foundry-meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["upstream_commit"], pinned_commit)
+        self.assertEqual(meta["upstream_tier"], "org")
+
+        # Local committed evolution + upstream update -> sync --apply MUST refuse overwrite unless --force
+        (installed_dir / "SKILL.md").write_text(SKILL_A + "\n3. Local evolved rule.\n", encoding="utf-8")
+        self.assertEqual(
+            foundry.main(["commit", "api-contract-check", "--kind", "fix", "--summary", "Local evolution"]),
+            0,
+        )
+        (org_work / "registry" / "skills" / "api-contract-check" / "SKILL.md").write_text(
+            SKILL_A + "\n3. Upstream v2 rule.\n", encoding="utf-8"
+        )
+        foundry.main(["build-index", str(org_work / "registry")])
+        subprocess.run(["git", "add", "."], cwd=str(org_work), check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "v2 org skill"], cwd=str(org_work), check=True, capture_output=True)
+        subprocess.run(["git", "push", str(org_bare), "main:main"], cwd=str(org_work), check=True, capture_output=True)
+
+        # Must block overwrite on committed divergence
+        self.assertEqual(foundry.main(["sync", "--registry", "acme-org", "--apply"]), 1)
+        self.assertIn("Local evolved rule", (installed_dir / "SKILL.md").read_text(encoding="utf-8"))
+
+        # Contribute from org tier outward to public tier blocked without --confirm
+        self.assertEqual(
+            foundry.main(["config", "--opt-in-contribute", "true"]),
+            0,
+        )
+        self.assertEqual(
+            foundry.main(["contribute", "api-contract-check", "--target", "local-pub", "--dry-run"]),
+            1,
+        )
+        # Full diff & review warnings printed with --confirm --dry-run
+        (installed_dir / "references" / "owner.md").write_text("Owner: ops@realcorp.io\n", encoding="utf-8")
+        diff_buf = io.StringIO()
+        with redirect_stdout(diff_buf):
+            rc_dry = foundry.main(["contribute", "api-contract-check", "--target", "public", "--dry-run", "--confirm", "--remote", str(org_bare)])
+        self.assertEqual(rc_dry, 0)
+        dry_out = diff_buf.getvalue()
+        self.assertIn("HUMAN REVIEW WARNINGS", dry_out)
+        self.assertIn("ops@realcorp.io", dry_out)
+        self.assertIn("Full Unified Diff", dry_out)
+        self.assertIn("+Owner: ops@realcorp.io", dry_out)
+
+    def _create_skill_at(self, sdir: Path, content: str) -> Path:
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(content, encoding="utf-8")
+        refs = sdir / "references"
+        refs.mkdir(exist_ok=True)
+        (refs / "sources.md").write_text("- https://swagger.io/specification/\n", encoding="utf-8")
+        return sdir
+
 
 if __name__ == "__main__":
     unittest.main()
