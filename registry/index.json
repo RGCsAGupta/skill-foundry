@@ -2,6 +2,49 @@
   "schemaVersion": 1,
   "skills": [
     {
+      "name": "ag-ui-a2ui-dynamic-ui",
+      "description": "Design, build, and verify controlled dynamic agent UIs combining the AG-UI streaming protocol (@ag-ui/core, @ag-ui/client, @ag-ui/encoder) with Google A2UI v1.0 declarative generative UI surfaces (@a2ui/react, @a2ui/web_core). Covers SSE event contracts, RFC 6902 shared state sync, A2UI v1.0 lifecycle envelopes, @path bindings, Zod-validated component catalogs, requiresUserActivation action gating, origin-verified postMessage preview bridges, vanilla-to-React migration contracts, and cache/Service Worker safety. Use when building interactive agent UIs, tap-to-edit visual previews, or streaming widget surfaces. Do not use for static marketing pages, raw LLM HTML/JS codegen, or non-agent CRUD forms.",
+      "version": "1.0.0",
+      "tags": [
+        "ag-ui",
+        "a2ui",
+        "generative-ui",
+        "sse",
+        "react",
+        "zod",
+        "postmessage",
+        "wcag",
+        "dynamic-ui"
+      ],
+      "path": "skills/ag-ui-a2ui-dynamic-ui",
+      "lines": 81,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "ba09b6d1d24a228e8b1ad1b1a6a5886ceaf2ac8f8ff1ca957c4b9c73676ee13b"
+    },
+    {
+      "name": "android-native-compose-m3",
+      "description": "Build, test, and verify production-grade 100% native Android Kotlin + Jetpack Compose Material 3 apps (AGP 9, OpenJDK 17, exact alarms, sensors, Glance widgets, Health Connect, on-device Gemini Nano Prompt API, PKCE Custom Tabs, and Pixel adb/android CLI QA). Use when creating or auditing native Android Kotlin/Compose apps or platform integrations. Do not use for Flutter, React Native, KMP iOS targets, or Wear OS Watch Faces.",
+      "version": "1.0.0",
+      "tags": [
+        "android",
+        "kotlin",
+        "jetpack-compose",
+        "material3",
+        "agp9",
+        "health-connect",
+        "gemini-nano",
+        "alarm-manager",
+        "glance",
+        "adb"
+      ],
+      "path": "skills/android-native-compose-m3",
+      "lines": 76,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "8a100ecdcd133f73b0f3c7a636b0f1204a5a5c48adf08d74fb6e80a574960fe6"
+    },
+    {
       "name": "brand-app-icon-design",
       "description": "End-to-end 5-phase brand logo and cross-platform iOS/Android app icon design workflow (Creative Brief, Multi-Concept Matrix, Automated Mask & Scale Stress Testing, Apple HIG & Android Adaptive Export, and Brand Verification).",
       "version": "1.0.0",
@@ -17,6 +60,171 @@
       "has_references": true,
       "has_scripts": false,
       "sha256": "8e0fd8933cf37322799791aadac3ff3bb17b0be0c31e611d3b85386d4e46131f"
+    },
+    {
+      "name": "brand-namer",
+      "description": "Guides professional brand, product, company, and domain naming research using INTA mark-strength classification, Nice trademark classes, systematic candidate generation, ICANN RDAP/WHOIS domain verification, USPTO/WIPO trademark screening, multilingual safety checks, and weighted scoring. Use when naming a company, product, feature, or rebrand. Do not use for formal legal trademark filings, marketing taglines, or product positioning (use gtm-positioning-brief).",
+      "version": "2.0.0",
+      "tags": [
+        "branding",
+        "naming",
+        "domains",
+        "rdap",
+        "whois",
+        "trademarks",
+        "marketing",
+        "strategy"
+      ],
+      "path": "skills/brand-namer",
+      "lines": 60,
+      "has_references": true,
+      "has_scripts": true,
+      "sha256": "a968ad8f0e07b09318003eefb5e5637b087268db4b3313dfca83a3756bb63ac6"
+    },
+    {
+      "name": "content-atomization-seo",
+      "description": "Turn a single engineering/product release or long-form essay into canonical SEO-optimized static HTML (Open Graph tags, JSON-LD Article schema, absolute canonical link, XML sitemap, RSS 2.0 feed, UTM taxonomy) plus platform-native distribution derivatives (Instagram 4:5 1080x1350 RGB JPEG carousels, 9:16 Reels/YouTube Shorts storyboards, LinkedIn & X threads <= 280 chars, and human-posted anti-spam HN/Reddit briefs). Use when packaging a finished essay, changelog, or launch post for search indexing and multi-channel distribution. Do not use for paid ad media buying, core product positioning (gtm-positioning-brief), or automated bot posting.",
+      "version": "1.0.0",
+      "tags": [
+        "seo",
+        "open-graph",
+        "json-ld",
+        "sitemap",
+        "rss",
+        "utm",
+        "instagram",
+        "reels",
+        "shorts",
+        "social-distribution"
+      ],
+      "path": "skills/content-atomization-seo",
+      "lines": 67,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "a10821d262cc3f81b8558984cc014e16631ff701178f7c4311416c54451f64bb"
+    },
+    {
+      "name": "human-centered-product-design",
+      "description": "Use when designing, building, or redesigning user-facing software products, interfaces, workflows, forms, dashboards, onboarding, accessibility fixes, or AI-assisted features. Guides problem framing, product posture, information architecture, context-appropriate density, state completeness, error recovery, and WCAG 2.2 AA ergonomics. Do not use for pure backend APIs, database migrations, CLI internals, or non-UI code.",
+      "version": "2.1.0",
+      "tags": [
+        "design",
+        "ux",
+        "ui",
+        "human-centered",
+        "accessibility",
+        "wcag22",
+        "forms",
+        "dashboards"
+      ],
+      "path": "skills/human-centered-product-design",
+      "lines": 67,
+      "has_references": true,
+      "has_scripts": true,
+      "sha256": "d20cd28ea90887f38e31a31faf8a6badda30da0dbb94b4e0f68fd2528831ca91"
+    },
+    {
+      "name": "ios26-native-swiftui-alarmkit",
+      "description": "Build and test 100% native iOS 17+/iOS 26 SwiftUI apps (using xcodegen and xcodebuild CLI) for health, circadian, and alarm products using Swift 6, AlarmKit, HealthKit, FoundationModels, CoreMotion, ASWebAuthenticationSession PKCE, and WidgetKit. Use when scaffolding, implementing, or verifying native iOS health/alarm features without third-party SDKs. Do not use for React Native/Flutter wrappers, watchOS-only targets, or macOS AppKit apps.",
+      "version": "1.0.0",
+      "tags": [
+        "ios",
+        "ios26",
+        "swiftui",
+        "swift6",
+        "alarmkit",
+        "healthkit",
+        "foundationmodels",
+        "coremotion",
+        "widgetkit",
+        "xcodegen"
+      ],
+      "path": "skills/ios26-native-swiftui-alarmkit",
+      "lines": 76,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "a476120e4012ac38bf89172d36233be310bbfee16174ff1756494e5db0c6c269"
+    },
+    {
+      "name": "mobile-ocr-video-recipe-capture",
+      "description": "Implement on-device mobile OCR (iOS Vision/VisionKit + Android ML Kit v2) and SSRF-safe short-form social video metadata capture (YouTube/Shorts, TikTok, Instagram Reels) feeding a schema-validated LLM structuring pipeline. Use when adding camera/photo text capture or social video URL import for recipes, pantry lists, or structured documents. Do not use for server-side PDF batch ETL, general video transcoding, or bypassing platform authentication/rate limits.",
+      "version": "1.0.0",
+      "tags": [
+        "mobile-ocr",
+        "ios-vision",
+        "android-mlkit",
+        "ssrf-safe",
+        "video-oembed",
+        "structured-llm"
+      ],
+      "path": "skills/mobile-ocr-video-recipe-capture",
+      "lines": 72,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "b46acf2d6d0033aee4a00dfceef9a80cc9e74aa775f3bccdef12f92e3eb38e34"
+    },
+    {
+      "name": "mobile-subscriptions-storekit2-playbilling",
+      "description": "Integrate production auto-renewable subscriptions across native iOS (StoreKit 2 / SwiftUI) and Android (Google Play Billing Library v7 / Kotlin Compose) wired to a deterministic client-verified entitlement state with store policy compliance and release gating. Use when adding or auditing native mobile subscriptions, paywalls, restore flows, or entitlement resolvers without requiring a backend receipt server. Do not use for web Stripe checkout or pure server-side billing ledgers.",
+      "version": "1.0.0",
+      "tags": [
+        "ios",
+        "android",
+        "storekit2",
+        "play-billing",
+        "subscriptions",
+        "swiftui",
+        "jetpack-compose",
+        "mobile"
+      ],
+      "path": "skills/mobile-subscriptions-storekit2-playbilling",
+      "lines": 92,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "1131d247fed71750f006f57cd6a6f9718d3839e896bfe10a917ed563e65f7fd8"
+    },
+    {
+      "name": "postiz-selfhost-ops",
+      "description": "Deploys and operates self-hosted Postiz v2.12+ (Docker Compose with Temporal, PostgreSQL, and Redis behind Cloudflare Tunnel), configures Meta Developer Apps and Instagram Professional OAuth, and drives Postiz via Public API v1 and MCP with human-approval draft gates. Use when standing up Postiz, wiring Instagram Business/Creator publishing, or automating social drafts safely. Do not use for Postiz Cloud billing or non-Postiz schedulers.",
+      "version": "1.0.0",
+      "tags": [
+        "postiz",
+        "self-host",
+        "docker-compose",
+        "temporal",
+        "cloudflare-tunnel",
+        "instagram",
+        "meta-graph-api",
+        "mcp",
+        "public-api"
+      ],
+      "path": "skills/postiz-selfhost-ops",
+      "lines": 77,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "6b50cd7b7bd875be1944d88c16038f9c089050e91e28b7dc41167db2d68552f6"
+    },
+    {
+      "name": "self-hosted-e2ee-delta-sync",
+      "description": "Designs and implements a zero-knowledge end-to-end encrypted (E2EE) delta-log sync protocol for self-hosted backends (e.g., Node/Fastify + SQLite WAL behind Cloudflare Tunnel) syncing across native iOS (CryptoKit/SwiftData) and Android (javax.crypto/Keystore/Room) clients. Use when building passwordless multi-device household/vault sync without plaintext server exposure or third-party crypto SDKs. Do not use for plaintext REST CRUD APIs, real-time collaborative CRDT text editors, or managed cloud sync services.",
+      "version": "1.0.0",
+      "tags": [
+        "e2ee",
+        "aes-gcm",
+        "hkdf",
+        "sqlite-wal",
+        "delta-sync",
+        "ios",
+        "android",
+        "cryptokit",
+        "keystore",
+        "cloudflare-tunnel"
+      ],
+      "path": "skills/self-hosted-e2ee-delta-sync",
+      "lines": 81,
+      "has_references": true,
+      "has_scripts": false,
+      "sha256": "32fc0a0b8fd35ce3f129707b0015bacfcf3f2f1bc5535401b0409bf7ac1925f5"
     }
   ]
 }
