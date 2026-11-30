@@ -17,9 +17,10 @@ Keep the local skill library sharp, lean, and aligned with the community registr
 
 ## Workflow
 
-1. **Run Diagnostics & Telemetry Audit:**
+1. **Run Diagnostics, Human Review Queue & Telemetry Audit:**
    ```bash
    python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py doctor
+   python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py review
    python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py telemetry-report --days 30
    ```
    - Resolve any `hooks` errors, duplicate active skills (`duplicates`), or bloated startup skill counts (`startup_budget`).

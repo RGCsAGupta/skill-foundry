@@ -1,11 +1,12 @@
 <!-- skill-foundry:start -->
-# Skill Foundry — On-The-Fly Skill Loop
+# Skill Foundry — `skill-foundry-loop`
 
-Before executing any complex multi-step specialized workflow (or whenever the user invokes `/skill-foundry`):
-1. Search installed skills and the community registry first:
-   `python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py search "<topic>"` (or check `~/.codex/skills/skill-foundry/scripts/foundry.py` / `~/.claude/skills/skill-foundry/scripts/foundry.py`).
-2. Pull matching community skills on demand (`foundry.py install <name>`) instead of loading unused skills.
-3. If no reusable skill covers a specialized domain step, research primary sources, distill a concise `<= 150`-line `SKILL.md` into `~/.gemini/config/plugins/learned-skills/skills/<name>/`, run `foundry.py validate --strict-community`, and commit via `foundry.py commit`.
-4. When a learned skill causes tool errors or misses an edge case, patch and prune it locally (`foundry.py commit --kind fix`).
-5. Never push upstream silently: share via `foundry.py contribute <name> --dry-run` -> `foundry.py contribute <name>` only when `opt_in_contribute` is `true` or the user explicitly confirms.
+Run the **3-second Domain Gate** before specialized steps (and whenever `/skill-foundry` or `$skill-foundry` is invoked):
+1. **Ask:** Does this step require repeatable domain, platform, UX/a11y, SEO, security, or SOP know-how? (Skip trivial single-line edits.)
+2. **Search inward-to-outward (`local -> org -> partner -> public`):**
+   `python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py search "<topic>"` (or `~/.codex/skills/skill-foundry/scripts/foundry.py` / `~/.claude/skills/skill-foundry/scripts/foundry.py`).
+3. **Pull selectively:** Install matching community skills on demand (`foundry.py install <name>`) with SHA-256 verification instead of bloating context.
+4. **Distill & Evolve:** If missing and reusable, distill primary docs into a `<= 150`-line `SKILL.md` + `references/sources.md` inside `~/.gemini/config/plugins/learned-skills/skills/<name>/`, run `validate --strict-community`, and `commit`. Fix misfires locally (`commit --kind fix`).
+5. **Subagent Carry-Forward:** Include `foundry.py search "<topic>"` (or local distillation) in spawned subagent prompts so subagents reuse and improve skills too.
+6. **Calm Review & Opt-In PRs:** Never nag mid-run or push upstream silently. Summarize new/updated skills via `foundry.py review` at completion; preview PRs with `foundry.py contribute <name> --dry-run` only when opted in or explicitly confirmed.
 <!-- skill-foundry:end -->

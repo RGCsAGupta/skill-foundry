@@ -1,0 +1,14 @@
+---
+description: Skill Foundry cross-harness skill-foundry-loop for Cursor agents and sub-tasks
+alwaysApply: true
+---
+
+<!-- skill-foundry:start -->
+# Skill Foundry — `skill-foundry-loop` (Cursor)
+
+Before executing any repeatable domain, platform, UX/a11y, security, or multi-step SOP task:
+1. Run `python3 ~/.cursor/skills/skill-foundry/scripts/foundry.py search "<topic>"` (`local -> org -> partner -> public`).
+2. Pull matching remote skills selectively (`foundry.py install <name>`) into shared `~/.gemini/config/plugins/learned-skills` instead of keeping large static rules loaded.
+3. For missing reusable SOPs, research official primary sources, write a `<= 150`-line `SKILL.md` + `references/sources.md`, validate with `--strict-community`, and `commit` locally. Fix universal misfires via `commit --kind fix`.
+4. Surface newly created/evolved skills calmly at task completion via `foundry.py review`; never push PRs (`foundry.py contribute <name> --dry-run`) without explicit opt-in or confirmation.
+<!-- skill-foundry:end -->

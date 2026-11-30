@@ -17,7 +17,7 @@ SKILL_MD_RE = re.compile(
 )
 LEARNED_EDIT_RE = re.compile(r"(?:^|/)learned-skills/skills/([^/]+)/(.+)$")
 FOUNDRY_CMD_RE = re.compile(
-    r"foundry\.py\s+(config|registry|search|install|validate|commit|sync|contribute|build-index|telemetry-report|doctor)\b"
+    r"foundry\.py\s+(config|registry|search|install|validate|commit|sync|contribute|build-index|telemetry-report|doctor|review|prompt)\b"
 )
 READ_TOOLS = {"read_file", "view_file"}
 MUTATION_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}

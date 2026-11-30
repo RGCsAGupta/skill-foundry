@@ -38,6 +38,7 @@ TIER_ORDER: dict[str, int] = {
 }
 REGISTRY_TIERS = ("org", "partner", "commercial", "public")
 MAX_DRY_RUN_DIFF_CHARS = 20000
+FOUNDRY_VERSION = "1.3.0"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "opt_in_contribute": False,
@@ -45,6 +46,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "upstream_repo": "VAMFI/skill-foundry",
     "upstream_branch": "main",
     "learned_skills_dir": "~/.gemini/config/plugins/learned-skills",
+    "review_nudge_threshold": 3,
     "registries": [],
 }
 
@@ -278,6 +280,12 @@ def cmd_config(args: argparse.Namespace) -> int:
     if args.learned_dir:
         cfg["learned_skills_dir"] = args.learned_dir.strip()
         changed = True
+    if args.review_threshold is not None:
+        if args.review_threshold < 1:
+            print("ERROR: --review-threshold must be >= 1.", file=sys.stderr)
+            return 1
+        cfg["review_nudge_threshold"] = int(args.review_threshold)
+        changed = True
 
     if changed:
         save_config(cfg)
@@ -378,7 +386,7 @@ def _fetch_registry_index(
 
     if not offline and "://" not in repo and not repo.startswith("/"):
         url = f"https://raw.githubusercontent.com/{repo}/{ref}/registry/index.json"
-        headers = {"User-Agent": "skill-foundry/1.2.2"}
+        headers = {"User-Agent": f"skill-foundry/{FOUNDRY_VERSION}"}
         token = _resolve_auth_token(reg)
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -448,6 +456,8 @@ def _scan_local_skills(cfg: dict[str, Any], *, include_disabled: bool = False) -
         ("global", Path.home() / ".gemini" / "config" / "skills"),
         ("claude", Path.home() / ".claude" / "skills"),
         ("codex", Path.home() / ".codex" / "skills"),
+        ("cursor", Path.home() / ".cursor" / "skills"),
+        ("gemini", Path.home() / ".gemini" / "skills"),
     ]
     plugins_dir = Path.home() / ".gemini" / "config" / "plugins"
     if plugins_dir.is_dir():
@@ -868,6 +878,68 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0 if res.ok else 1
 
 
+def _review_state_path() -> Path:
+    return get_data_dir() / "review-state.json"
+
+
+def _load_review_state() -> dict[str, Any]:
+    p = _review_state_path()
+    if p.is_file():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("skills"), dict):
+                return loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"schemaVersion": 1, "skills": {}}
+
+
+def _save_review_state(state: dict[str, Any]) -> Path:
+    p = _review_state_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def _mark_skill_review_state(
+    skill_name: str,
+    reviewed: bool,
+    kind: str = "",
+    summary: str = "",
+) -> dict[str, Any]:
+    state = _load_review_state()
+    skills = state.setdefault("skills", {})
+    prev = skills.get(skill_name) if isinstance(skills.get(skill_name), dict) else {}
+    rec = dict(prev)
+    rec["reviewed"] = reviewed
+    rec["updated_at"] = _utc_now()
+    if reviewed:
+        rec["reviewed_at"] = _utc_now()
+    if kind:
+        rec["last_kind"] = kind
+    if summary:
+        rec["last_summary"] = summary
+    skills[skill_name] = rec
+    _save_review_state(state)
+    return state
+
+
+def _pending_review_count(learned_dir: Path, state: dict[str, Any] | None = None) -> int:
+    st = state if state is not None else _load_review_state()
+    skills_state = st.get("skills") if isinstance(st.get("skills"), dict) else {}
+    skills_dir = learned_dir / "skills"
+    if not skills_dir.is_dir():
+        return 0
+    pending = 0
+    for sdir in skills_dir.iterdir():
+        if not sdir.is_dir() or not (sdir / "SKILL.md").is_file():
+            continue
+        rec = skills_state.get(sdir.name)
+        if isinstance(rec, dict) and rec.get("reviewed") is False:
+            pending += 1
+    return pending
+
+
 def cmd_commit(args: argparse.Namespace) -> int:
     try:
         _validate_skill_name(args.skill_name)
@@ -900,8 +972,23 @@ def cmd_commit(args: argparse.Namespace) -> int:
         f"{args.kind}({args.skill_name}): {args.summary.strip()}",
     )
     print(f"Validated '{args.skill_name}' ({'committed to git' if committed else 'no git changes'}).")
-    if cfg.get("opt_in_contribute"):
-        print(f"Opt-in contribute enabled: run `foundry.py contribute {args.skill_name}` to share upstream.")
+    if args.kind in ("feat", "fix"):
+        state = _mark_skill_review_state(
+            args.skill_name,
+            reviewed=False,
+            kind=args.kind,
+            summary=args.summary.strip(),
+        )
+        pending = _pending_review_count(learned_dir, state)
+        threshold = max(1, int(cfg.get("review_nudge_threshold", 3) or 3))
+        if pending >= threshold or pending == 1:
+            print(
+                f"Review checkpoint ({pending} unreviewed local skill(s)): "
+                f"when convenient, run `foundry.py review` (or preview community PR via "
+                f"`foundry.py contribute {args.skill_name} --dry-run`)."
+            )
+    elif cfg.get("opt_in_contribute"):
+        print(f"Opt-in contribute enabled: run `foundry.py contribute {args.skill_name} --dry-run` to preview upstream PR.")
     return 0
 
 
@@ -1198,6 +1285,7 @@ def cmd_contribute(args: argparse.Namespace) -> int:
                 check=True,
             )
             print(pr.stdout.strip())
+            _mark_skill_review_state(args.skill_name, reviewed=True)
         except FileNotFoundError:
             print(f"Branch pushed ({head_ref}), but GitHub CLI (`gh`) was not found to create the PR.", file=sys.stderr)
             return 1
@@ -1381,6 +1469,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             scope = "claude"
         elif src == "codex":
             scope = "codex"
+        elif src in ("cursor", "workspace:cursor"):
+            scope = "cursor"
+        elif src == "gemini":
+            scope = "gemini"
         else:
             scope = "antigravity"
             ag_active += 1
@@ -1406,7 +1498,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     )
 
     ag_sources = sorted(
-        ((src, cnt) for src, cnt in by_source.items() if src not in ("claude", "workspace:claude", "codex")),
+        ((src, cnt) for src, cnt in by_source.items() if src not in ("claude", "workspace:claude", "codex", "cursor", "workspace:cursor", "gemini")),
         key=lambda pair: (-pair[1], pair[0]),
     )
     top_str = ", ".join(f"{src}={cnt}" for src, cnt in ag_sources[:6])
@@ -1484,6 +1576,157 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if errors == 0 else 1
 
 
+SUBAGENT_CARRY_FORWARD = (
+    "Before any specialized domain step (architecture, platform rules, UX/a11y, SEO, security, ops), "
+    "run `foundry.py search \"<topic>\"` (or distill/evolve a concise <=150-line skill locally in "
+    "`learned-skills`); return any created or updated skill names concisely."
+)
+
+PROMPT_BLOCKS: dict[str, dict[str, str]] = {
+    "universal": {
+        "title": "Universal Agent Harness (skill-foundry-loop)",
+        "cli": "python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py",
+    },
+    "antigravity": {
+        "title": "Antigravity (skill-foundry-loop)",
+        "cli": "python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py",
+    },
+    "claude": {
+        "title": "Claude Code (CLAUDE.md — skill-foundry-loop)",
+        "cli": "python3 ~/.claude/skills/skill-foundry/scripts/foundry.py",
+    },
+    "codex": {
+        "title": "Codex CLI (AGENTS.md — skill-foundry-loop)",
+        "cli": "python3 ~/.codex/skills/skill-foundry/scripts/foundry.py",
+    },
+    "cursor": {
+        "title": "Cursor (.cursor/rules/skill-foundry.mdc — skill-foundry-loop)",
+        "cli": "python3 ~/.cursor/skills/skill-foundry/scripts/foundry.py",
+    },
+    "gemini": {
+        "title": "Gemini CLI (GEMINI.md — skill-foundry-loop)",
+        "cli": "python3 ~/.gemini/skills/skill-foundry/scripts/foundry.py",
+    },
+}
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    learned_dir = get_learned_dir(cfg)
+    skills_dir = learned_dir / "skills"
+    state = _load_review_state()
+    skills_state = state.setdefault("skills", {})
+
+    if args.mark_reviewed:
+        try:
+            _validate_skill_name(args.mark_reviewed)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        target_dir = skills_dir / args.mark_reviewed
+        if not target_dir.is_dir():
+            print(f"Skill not found in learned-skills: {target_dir}", file=sys.stderr)
+            return 1
+        state = _mark_skill_review_state(args.mark_reviewed, reviewed=True)
+        skills_state = state.get("skills", {})
+
+    if args.mark_all_reviewed and skills_dir.is_dir():
+        for sdir in sorted((d for d in skills_dir.iterdir() if d.is_dir()), key=lambda d: d.name):
+            if (sdir / "SKILL.md").is_file():
+                _mark_skill_review_state(sdir.name, reviewed=True)
+        state = _load_review_state()
+        skills_state = state.get("skills", {})
+
+    entries: list[dict[str, Any]] = []
+    if skills_dir.is_dir():
+        for sdir in sorted((d for d in skills_dir.iterdir() if d.is_dir()), key=lambda d: d.name):
+            if not (sdir / "SKILL.md").is_file():
+                continue
+            res = validate_skill_path(sdir, strict_community=True)
+            meta_file = sdir / ".foundry-meta.json"
+            origin = "authored-locally"
+            upstream_tier = ""
+            if meta_file.is_file():
+                try:
+                    m = json.loads(meta_file.read_text(encoding="utf-8"))
+                    origin = f"subscribed:{m.get('upstream_registry') or 'public'}"
+                    upstream_tier = str(m.get("upstream_tier") or "")
+                except (OSError, json.JSONDecodeError):
+                    pass
+            st_rec = skills_state.get(sdir.name) if isinstance(skills_state.get(sdir.name), dict) else {}
+            if "reviewed" in st_rec:
+                status = "reviewed" if st_rec["reviewed"] else "pending-review"
+            else:
+                status = "reviewed" if origin.startswith("subscribed:") else "untracked-local"
+            entries.append(
+                {
+                    "name": sdir.name,
+                    "status": status,
+                    "origin": origin,
+                    "upstreamTier": upstream_tier,
+                    "strictCommunityOk": res.ok,
+                    "lineCount": res.line_count,
+                    "hasSources": (sdir / "references" / "sources.md").is_file(),
+                    "lastKind": st_rec.get("last_kind") or "",
+                    "lastSummary": st_rec.get("last_summary") or "",
+                    "errors": res.errors,
+                    "warnings": res.warnings,
+                }
+            )
+
+    pending = [e for e in entries if e["status"] in ("pending-review", "untracked-local")]
+    payload = {
+        "learnedDir": str(learned_dir),
+        "totalSkills": len(entries),
+        "pendingReviewCount": len(pending),
+        "optInContribute": bool(cfg.get("opt_in_contribute", False)),
+        "skills": entries,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"Skill Foundry Human Review ({len(pending)} pending / {len(entries)} total in {learned_dir}):")
+    if not entries:
+        print("  No learned skills recorded yet.")
+        return 0
+    for e in entries:
+        strict_lbl = "STRICT-OK" if e["strictCommunityOk"] else "STRICT-FAIL"
+        src_lbl = "sources:yes" if e["hasSources"] else "sources:no"
+        print(f"  - [{e['status']}] {e['name']} ({e['lineCount']}L, {strict_lbl}, {src_lbl}, {e['origin']})")
+        for err in e["errors"]:
+            print(f"      error: {err}")
+    if pending:
+        sample = pending[0]["name"]
+        print("\nNext calm steps (optional, never automatic):")
+        print(f"  1. Mark inspected locally: foundry.py review --mark-reviewed {sample}")
+        print(f"  2. Preview community PR diff: foundry.py contribute {sample} --dry-run")
+    return 0
+
+
+def cmd_prompt(args: argparse.Namespace) -> int:
+    if args.subagent_only:
+        print(SUBAGENT_CARRY_FORWARD)
+        return 0
+    harness = args.harness or "universal"
+    spec = PROMPT_BLOCKS[harness]
+    cli = spec["cli"]
+    lines = [
+        f"# {spec['title']}",
+        "",
+        "Run the `skill-foundry-loop` during multi-step work and whenever `/skill-foundry` is attached:",
+        "1. **3-Second Domain Gate (Before Each Specialized Step):** Pause and ask: does this step require repeatable domain rules, specs, UX/a11y, security, or ops know-how? (Skip trivial typos/single edits.)",
+        f'2. **Lookup First (`local -> org -> partner -> public`):** Run `{cli} search "<topic>"` before researching.',
+        f"3. **Pull Only What Is Needed:** Install matching remote skills via `{cli} install <name>` (SHA-256 verified) instead of preloading static prompts.",
+        f"4. **Forge Missing Reusable SOPs Safely:** Distill from primary sources into `<= 150`-line `SKILL.md` + `references/sources.md`, run `validate --strict-community`, and `commit --kind feat` locally.",
+        f"5. **Evolve From Real Friction:** Fix universal flaws locally via `{cli} commit <name> --kind fix --evidence \"...\"` without clobbering `sync`.",
+        f"6. **Subagent Carry-Forward:** Include this 2-line rule in every spawned subagent prompt: {SUBAGENT_CARRY_FORWARD}",
+        f"7. **Calm Human Review & Opt-In Share:** Surface local skill changes once at wrap-up via `{cli} review`; preview upstream PRs with `contribute <name> --dry-run` only when opted in or explicitly confirmed.",
+    ]
+    print("\n".join(lines))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="foundry.py", description="Skill Foundry CLI engine")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1495,6 +1738,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--upstream-repo")
     c.add_argument("--upstream-branch")
     c.add_argument("--learned-dir")
+    c.add_argument("--review-threshold", type=int, default=None)
     c.set_defaults(func=cmd_config)
 
     reg = sub.add_parser("registry", help="Manage federated skill registries (org, partner, commercial, public)")
@@ -1575,6 +1819,17 @@ def build_parser() -> argparse.ArgumentParser:
     dr = sub.add_parser("doctor", help="Verify hooks, duplicate skills, startup skill budget, and learned skills")
     dr.add_argument("--json", action="store_true")
     dr.set_defaults(func=cmd_doctor)
+
+    rv = sub.add_parser("review", help="List locally authored/evolved skills awaiting calm human review")
+    rv.add_argument("--mark-reviewed", default="", help="Mark a specific learned skill as reviewed")
+    rv.add_argument("--mark-all-reviewed", action="store_true", help="Mark all current learned skills as reviewed")
+    rv.add_argument("--json", action="store_true")
+    rv.set_defaults(func=cmd_review)
+
+    pr = sub.add_parser("prompt", help="Print drop-in skill-foundry-loop activation snippet for any harness or subagent")
+    pr.add_argument("--harness", choices=list(PROMPT_BLOCKS.keys()), default="universal")
+    pr.add_argument("--subagent-only", action="store_true", help="Print only the 2-line Subagent Carry-Forward snippet")
+    pr.set_defaults(func=cmd_prompt)
 
     return p
 

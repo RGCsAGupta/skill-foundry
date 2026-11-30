@@ -402,6 +402,43 @@ class TestFoundryCLI(unittest.TestCase):
             else:
                 os.environ["ANTIGRAVITY_CONFIG_JSON"] = old_ag_cfg
 
+    def test_review_queue_threshold_and_prompt_snippets(self) -> None:
+        self.assertEqual(foundry.main(["config", "--review-threshold", "2"]), 0)
+        self.assertEqual(foundry.load_config()["review_nudge_threshold"], 2)
+        self.assertEqual(foundry.main(["config", "--review-threshold", "0"]), 1)
+
+        s1 = self._create_skill_at(self.learned_dir / "skills" / "api-contract-check", SKILL_A)
+        self.assertTrue((s1 / "SKILL.md").is_file())
+        buf1 = io.StringIO()
+        with redirect_stdout(buf1):
+            rc1 = foundry.main(["commit", "api-contract-check", "--kind", "feat", "--summary", "Initial API skill"])
+        self.assertEqual(rc1, 0)
+        self.assertIn("Review checkpoint (1 unreviewed local skill(s))", buf1.getvalue())
+
+        rev_buf = io.StringIO()
+        with redirect_stdout(rev_buf):
+            self.assertEqual(foundry.main(["review", "--json"]), 0)
+        rev_data = json.loads(rev_buf.getvalue())
+        self.assertEqual(rev_data["pendingReviewCount"], 1)
+        self.assertEqual(rev_data["skills"][0]["status"], "pending-review")
+
+        self.assertEqual(foundry.main(["review", "--mark-reviewed", "api-contract-check", "--json"]), 0)
+        rev_after = io.StringIO()
+        with redirect_stdout(rev_after):
+            self.assertEqual(foundry.main(["review", "--json"]), 0)
+        self.assertEqual(json.loads(rev_after.getvalue())["pendingReviewCount"], 0)
+
+        p_sub = io.StringIO()
+        with redirect_stdout(p_sub):
+            self.assertEqual(foundry.main(["prompt", "--subagent-only"]), 0)
+        self.assertIn('foundry.py search "<topic>"', p_sub.getvalue())
+
+        p_cur = io.StringIO()
+        with redirect_stdout(p_cur):
+            self.assertEqual(foundry.main(["prompt", "--harness", "cursor"]), 0)
+        self.assertIn(".cursor/skills/skill-foundry/scripts/foundry.py", p_cur.getvalue())
+        self.assertIn("skill-foundry-loop", p_cur.getvalue())
+
     def _create_skill_at(self, sdir: Path, content: str) -> Path:
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "SKILL.md").write_text(content, encoding="utf-8")

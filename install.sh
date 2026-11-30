@@ -15,7 +15,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --harness)
       if [[ $# -lt 2 ]]; then
-        echo "--harness requires one of: antigravity, claude, codex, all" >&2
+        echo "--harness requires one of: antigravity, claude, codex, cursor, gemini, all" >&2
         exit 1
       fi
       HARNESS="$2"
@@ -35,15 +35,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: ./install.sh [--harness antigravity|claude|codex|all] [--opt-in-contribute] [--opt-in-auto-sync] [--append-instructions]
+Usage: ./install.sh [--harness antigravity|claude|codex|cursor|gemini|all] [--opt-in-contribute] [--opt-in-auto-sync] [--append-instructions]
 
 Installs Skill Foundry and scaffolds a shared git-backed learned-skills library.
 
 Options:
-  --harness <target>     Target harness: antigravity (default), claude, codex, or all
+  --harness <target>     Target harness: antigravity (default), claude, codex, cursor, gemini, or all
   --opt-in-contribute    Enable opt-in community PR submissions (default: false)
   --opt-in-auto-sync     Enable opt-in updates for subscribed skills (default: false)
-  --append-instructions  Idempotently append Skill Foundry block to ~/.claude/CLAUDE.md or ~/.codex/AGENTS.md
+  --append-instructions  Idempotently install/append skill-foundry-loop rules for detected harnesses
 EOF
       exit 0
       ;;
@@ -55,9 +55,9 @@ EOF
 done
 
 case "${HARNESS}" in
-  antigravity|claude|codex|all) ;;
+  antigravity|claude|codex|cursor|gemini|all) ;;
   *)
-    echo "Invalid --harness '${HARNESS}'. Expected: antigravity, claude, codex, or all." >&2
+    echo "Invalid --harness '${HARNESS}'. Expected: antigravity, claude, codex, cursor, gemini, or all." >&2
     exit 1
     ;;
 esac
@@ -161,6 +161,32 @@ if [[ "${HARNESS}" == "codex" ]] || [[ "${HARNESS}" == "all" && -d "${HOME}/.cod
     append_marked_block "${HOME}/.codex/AGENTS.md" "${SCRIPT_DIR}/harness/AGENTS.md"
   else
     echo "Tip: add harness/AGENTS.md to ~/.codex/AGENTS.md (or re-run with --append-instructions)."
+  fi
+fi
+
+if [[ "${HARNESS}" == "cursor" ]] || [[ "${HARNESS}" == "all" && -d "${HOME}/.cursor" ]]; then
+  CURSOR_SKILL_DIR="${HOME}/.cursor/skills/skill-foundry"
+  install_skill_pack "${CURSOR_SKILL_DIR}"
+  FOUNDRY_CLI="${FOUNDRY_CLI:-${CURSOR_SKILL_DIR}/scripts/foundry.py}"
+  echo "Installed Cursor skill -> ${CURSOR_SKILL_DIR}"
+  if [[ "${APPEND_INSTRUCTIONS}" == "true" ]]; then
+    mkdir -p "${HOME}/.cursor/rules"
+    cp "${SCRIPT_DIR}/harness/CURSOR.mdc" "${HOME}/.cursor/rules/skill-foundry.mdc"
+    echo "Installed Cursor rule -> ${HOME}/.cursor/rules/skill-foundry.mdc"
+  else
+    echo "Tip: copy harness/CURSOR.mdc to ~/.cursor/rules/skill-foundry.mdc (or re-run with --append-instructions)."
+  fi
+fi
+
+if [[ "${HARNESS}" == "gemini" ]] || [[ "${HARNESS}" == "all" && -d "${HOME}/.gemini" && ! -d "${HOME}/.gemini/antigravity" ]]; then
+  GEMINI_SKILL_DIR="${HOME}/.gemini/skills/skill-foundry"
+  install_skill_pack "${GEMINI_SKILL_DIR}"
+  FOUNDRY_CLI="${FOUNDRY_CLI:-${GEMINI_SKILL_DIR}/scripts/foundry.py}"
+  echo "Installed Gemini CLI skill -> ${GEMINI_SKILL_DIR}"
+  if [[ "${APPEND_INSTRUCTIONS}" == "true" ]]; then
+    append_marked_block "${HOME}/.gemini/GEMINI.md" "${SCRIPT_DIR}/harness/GEMINI.md"
+  else
+    echo "Tip: add harness/GEMINI.md to ~/.gemini/GEMINI.md (or re-run with --append-instructions)."
   fi
 fi
 

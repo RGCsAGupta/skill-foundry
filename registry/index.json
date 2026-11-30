@@ -26,6 +26,27 @@
       "sha256": "ba09b6d1d24a228e8b1ad1b1a6a5886ceaf2ac8f8ff1ca957c4b9c73676ee13b"
     },
     {
+      "name": "agent-loop-skill-governance",
+      "description": "Run a lightweight reasoning-loop gate across coding agents and spawned subagents so agents detect repeatable domain steps on the fly, reuse or distill <=150-line skills without context bloat, evolve from friction, and surface calm end-of-run human review and opt-in sharing checkpoints. Use when configuring agent harnesses (Antigravity, Claude Code, Codex, Cursor, Gemini CLI) or coordinating multi-step agentic loops.",
+      "version": "1.0.0",
+      "author": "VAMFI",
+      "license": "MIT",
+      "tags": [
+        "meta",
+        "agents",
+        "orchestration",
+        "reasoning-loop",
+        "skill-foundry",
+        "governance"
+      ],
+      "path": "skills/agent-loop-skill-governance",
+      "lines": 51,
+      "has_references": true,
+      "has_sources": true,
+      "has_scripts": false,
+      "sha256": "f7a76c0841d758f8ff2825535c2714cc972ab6eea3491136907603d6b1a29dd9"
+    },
+    {
       "name": "android-native-compose-m3",
       "description": "Build, test, and verify production-grade 100% native Android Kotlin + Jetpack Compose Material 3 apps (AGP 9, OpenJDK 17, exact alarms, sensors, Glance widgets, Health Connect, on-device Gemini Nano Prompt API, PKCE Custom Tabs, and Pixel adb/android CLI QA). Use when creating or auditing native Android Kotlin/Compose apps or platform integrations. Do not use for Flutter, React Native, KMP iOS targets, or Wear OS Watch Faces.",
       "version": "1.0.0",
@@ -446,6 +467,27 @@
       "sha256": "b9bc3af4ba9cdbd109481cfa48a3fe78bdb20ce66a51029b4d6593cfa12473eb"
     },
     {
+      "name": "oss-readme-and-docs",
+      "description": "Write clear, scannable, human-centered GitHub open-source README.md files and progressive companion docs (INSTALL.md, guides, RFCs) combining Standard Readme, Make a README, and Diataxis principles. Use when creating or rewriting an OSS repository README or documentation architecture. Do not use for marketing ad copy or internal-only sprint notes.",
+      "version": "1.0.0",
+      "author": "VAMFI",
+      "license": "MIT",
+      "tags": [
+        "documentation",
+        "readme",
+        "open-source",
+        "github",
+        "diataxis",
+        "developer-experience"
+      ],
+      "path": "skills/oss-readme-and-docs",
+      "lines": 56,
+      "has_references": true,
+      "has_sources": true,
+      "has_scripts": false,
+      "sha256": "f89526f322afb575f2569f2a5420a49ddd0726ad43b929ca6769915cb5205612"
+    },
+    {
       "name": "pm-experiment-design",
       "description": "Designs and audits online A/B tests and controlled experiments with hypotheses, OEC, guardrail metrics, statistical power, Sample Ratio Mismatch (SRM) gates, and pre-committed ship rules. Use when planning an A/B test, reviewing experiment readiness, or interpreting test results. Do not use for historical SQL data exploration (data-analysis-brief) or tracking outages (data-anomaly-triage).",
       "version": "1.0.0",
@@ -753,6 +795,29 @@
       "has_sources": true,
       "has_scripts": false,
       "sha256": "32fc0a0b8fd35ce3f129707b0015bacfcf3f2f1bc5535401b0409bf7ac1925f5"
+    },
+    {
+      "name": "seo-aeo-geo-web",
+      "description": "Structure websites, OSS hubs, and cross-linked personal and organization portfolios for Search (SEO), Answer Engines (AEO), and Generative Engines (GEO) using Schema.org @graph entity linking, answer-first blocks, llms.txt, and AI crawler policies. Use when publishing landing pages, engineering blogs, or cross-domain portfolio links. Do not use for social image/video production or multi-channel distribution (use content-atomization-seo).",
+      "version": "1.0.0",
+      "author": "VAMFI",
+      "license": "MIT",
+      "tags": [
+        "seo",
+        "aeo",
+        "geo",
+        "schema-org",
+        "json-ld",
+        "llms-txt",
+        "structured-data",
+        "web"
+      ],
+      "path": "skills/seo-aeo-geo-web",
+      "lines": 53,
+      "has_references": true,
+      "has_sources": true,
+      "has_scripts": false,
+      "sha256": "969d86f528a6f6847dc516deeade6255419790811a06546872248833349d6cb4"
     },
     {
       "name": "ux-copy-audit",

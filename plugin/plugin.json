@@ -1,18 +1,18 @@
 {
   "name": "skill-foundry",
   "displayName": "Skill Foundry",
-  "version": "1.2.2",
-  "description": "Harness-agnostic, self-evolving skill engine and federated registry (local -> org -> partner -> public): discovers missing skills, distills primary-source workflows, enforces SHA-256 & safety gates, and shares vetted improvements via PRs.",
+  "version": "1.3.0",
+  "description": "Harness-agnostic, self-evolving skill engine and federated registry (local -> org -> partner -> public): activates skill-foundry-loop across agents and subagents, pulls SHA-256 verified skills, distills primary-source SOPs, and guides calm human review and opt-in PRs.",
   "author": {
-    "name": "VAMFI",
+    "name": "VAMFI Inc.",
     "url": "https://github.com/VAMFI"
   },
   "homepage": "https://vamfi.org/skill-foundry/",
   "repository": "https://github.com/VAMFI/skill-foundry",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Run /skill-foundry before starting this multi-step job to search local & federated registries or distill missing skills",
-    "Run /evolve-skill on a learned skill after observing a stale command or missed edge case",
-    "Run /audit-skills to review telemetry friction, check federated updates, and share vetted skills via /contribute-skill"
+    "Run /skill-foundry to activate skill-foundry-loop across all steps and subagents",
+    "Run foundry.py review to inspect locally distilled/evolved skills and preview opt-in community PRs",
+    "Run /evolve-skill on a learned skill after observing a stale command or missed edge case"
   ]
 }

@@ -1,11 +1,11 @@
 <!-- skill-foundry:start -->
-# Skill Foundry — On-The-Fly Skill Loop (Claude Code)
+# Skill Foundry — `skill-foundry-loop` (Claude Code)
 
-Before executing any complex multi-step specialized workflow (or whenever `/skill-foundry` is tagged):
-1. Search local skills and the `VAMFI/skill-foundry` community registry:
-   `python3 ~/.claude/skills/skill-foundry/scripts/foundry.py search "<topic>"`
-2. Pull matching community skills on demand (`foundry.py install <name>`) into the shared git-backed library (`~/.gemini/config/plugins/learned-skills`).
-3. If no skill exists for a specialized reusable step, research primary docs, distill a concise `<= 150`-line `SKILL.md` + `references/sources.md`, run `foundry.py validate --strict-community`, and commit with `foundry.py commit`.
-4. When an active learned skill misfires, fix and prune it locally (`foundry.py commit --kind fix`).
-5. Upstream sharing is strictly opt-in: preview with `foundry.py contribute <name> --dry-run` and open a PR only if `opt_in_contribute` is `true` or explicitly confirmed.
+Activate `/skill-foundry` cleanly during multi-step work and spawned subagents:
+1. **3-Second Domain Gate:** Before specialized architecture, compliance, UX, security, or SOP steps, pause and ask whether an existing or distilled skill would improve quality now and reuse later.
+2. **Search & Pull (`local -> org -> partner -> public`):**
+   `python3 ~/.claude/skills/skill-foundry/scripts/foundry.py search "<topic>"` -> pull only needed skills (`foundry.py install <name>` with SHA-256 verification) into shared `learned-skills`.
+3. **Distill & Evolve Safely:** Missing reusable SOP -> research primary docs, write `<= 150`-line `SKILL.md` + `references/sources.md`, run `validate --strict-community`, and `commit`. Patch misfires locally (`commit --kind fix`).
+4. **Subagent Carry-Forward:** Pass a 2-line reminder to Task/subagents (`foundry.py prompt --subagent-only`) so delegated runs follow the same lookup/distill discipline.
+5. **Calm Review & Opt-In Community PRs:** Batch-surface changes via `foundry.py review` at wrap-up; share via `foundry.py contribute <name> --dry-run` only when `opt_in_contribute` is `true` or explicitly confirmed.
 <!-- skill-foundry:end -->
