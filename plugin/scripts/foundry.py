@@ -378,7 +378,7 @@ def _fetch_registry_index(
 
     if not offline and "://" not in repo and not repo.startswith("/"):
         url = f"https://raw.githubusercontent.com/{repo}/{ref}/registry/index.json"
-        headers = {"User-Agent": "skill-foundry/1.2.1"}
+        headers = {"User-Agent": "skill-foundry/1.2.2"}
         token = _resolve_auth_token(reg)
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -415,10 +415,30 @@ def _fetch_registry_index(
     return None, "unavailable"
 
 
-def _scan_local_skills(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+def _load_disabled_antigravity_plugins() -> set[str]:
+    cfg_raw = os.environ.get("ANTIGRAVITY_CONFIG_JSON", "").strip()
+    cfg_path = Path(os.path.expanduser(cfg_raw)) if cfg_raw else (Path.home() / ".gemini" / "config" / "config.json")
+    if not cfg_path.is_file():
+        return set()
+    try:
+        parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    plugins_map = parsed.get("plugins") if isinstance(parsed, dict) else None
+    if not isinstance(plugins_map, dict):
+        return set()
+    return {
+        str(name)
+        for name, info in plugins_map.items()
+        if isinstance(info, dict) and info.get("enabled") is False
+    }
+
+
+def _scan_local_skills(cfg: dict[str, Any], *, include_disabled: bool = False) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     seen_paths: set[Path] = set()
     learned_dir = get_learned_dir(cfg).resolve()
+    disabled_plugins = set() if include_disabled else _load_disabled_antigravity_plugins()
 
     candidates: list[tuple[str, Path]] = [
         ("learned", learned_dir / "skills"),
@@ -433,6 +453,8 @@ def _scan_local_skills(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     if plugins_dir.is_dir():
         for pdir in sorted(plugins_dir.iterdir(), key=lambda d: d.name):
             if not pdir.is_dir() or pdir.resolve() == learned_dir:
+                continue
+            if pdir.name in disabled_plugins:
                 continue
             candidates.append((f"plugin:{pdir.name}", pdir / "skills"))
 
@@ -484,7 +506,10 @@ def _score_entry(tokens: list[str], entry: dict[str, Any]) -> int:
 def cmd_search(args: argparse.Namespace) -> int:
     cfg = load_config()
     tokens = [t for t in re.split(r"\W+", args.query.lower()) if t]
-    local_skills = _scan_local_skills(cfg)
+    local_skills = _scan_local_skills(cfg, include_disabled=getattr(args, "include_disabled", False))
+    local_sources_by_name: dict[str, list[str]] = {}
+    for item in local_skills:
+        local_sources_by_name.setdefault(str(item["name"]), []).append(str(item["source"]))
 
     reg_file = Path(args.registry_file) if args.registry_file else None
     reg_skills: list[dict[str, Any]] = []
@@ -532,18 +557,40 @@ def cmd_search(args: argparse.Namespace) -> int:
                             }
                         )
 
+    all_sources = bool(getattr(args, "all_sources", False))
     matches: list[dict[str, Any]] = []
     for item in local_skills + reg_skills:
         sc = _score_entry(tokens, item) if tokens else 1
-        if sc > 0:
-            item_copy = dict(item)
-            item_copy["score"] = sc
-            matches.append(item_copy)
+        if sc <= 0:
+            continue
+        name = str(item.get("name") or "")
+        is_reg = str(item.get("source") or "").startswith("registry:")
+        if is_reg and name in local_sources_by_name and not all_sources:
+            continue
+        item_copy = dict(item)
+        item_copy["score"] = sc
+        if is_reg and name in local_sources_by_name:
+            item_copy["installedVia"] = local_sources_by_name[name]
+        matches.append(item_copy)
 
     matches.sort(key=lambda x: (-int(x["score"]), TIER_ORDER.get(str(x.get("tier") or "public"), 4), str(x["name"])))
+    total_matches = len(matches)
+    limit = int(getattr(args, "limit", 15) or 0)
+    if limit > 0:
+        matches = matches[:limit]
 
     if args.json:
-        print(json.dumps({"query": args.query, "registryOrigins": origins, "matches": matches}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "query": args.query,
+                    "registryOrigins": origins,
+                    "totalMatches": total_matches,
+                    "matches": matches,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     if not matches:
@@ -552,8 +599,11 @@ def cmd_search(args: argparse.Namespace) -> int:
 
     for m in matches:
         ev = f" | evidence: {m['evidence']}" if m.get("evidence") else ""
-        print(f"[{m['source']}] {m['name']} (score={m['score']}) -> {m['path']}{ev}")
+        inst = f" | installedVia: {', '.join(m['installedVia'])}" if m.get("installedVia") else ""
+        print(f"[{m['source']}] {m['name']} (score={m['score']}) -> {m['path']}{ev}{inst}")
         print(f"  {m['description']}")
+    if total_matches > len(matches):
+        print(f"... showing top {len(matches)} of {total_matches} matches (pass --limit 0 for all).")
     return 0
 
 
@@ -1166,6 +1216,7 @@ def cmd_telemetry_report(args: argparse.Namespace) -> int:
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
     stats: dict[str, dict[str, Any]] = {}
+    cli_calls: dict[str, int] = {}
     total_events = 0
 
     for line in telemetry_path.read_text(encoding="utf-8").splitlines():
@@ -1199,6 +1250,9 @@ def cmd_telemetry_report(args: argparse.Namespace) -> int:
             for sk in ev.get("activeSkills") or []:
                 rec = stats.setdefault(str(sk), {"skill": str(sk), "loads": 0, "edits": 0, "postErrors": 0, "sources": set()})
                 rec["postErrors"] += 1
+        elif etype == "foundry_cli":
+            sub = str(ev.get("subcommand") or "unknown")
+            cli_calls[sub] = cli_calls.get(sub, 0) + 1
 
     rows = []
     for rec in stats.values():
@@ -1219,14 +1273,215 @@ def cmd_telemetry_report(args: argparse.Namespace) -> int:
     rows.sort(key=lambda r: (-r["postErrors"], -r["loads"], r["skill"]))
 
     if args.json:
-        print(json.dumps({"days": args.days, "totalEvents": total_events, "skills": rows}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "days": args.days,
+                    "totalEvents": total_events,
+                    "foundryCliCalls": cli_calls,
+                    "skills": rows,
+                },
+                indent=2,
+            )
+        )
         return 0
 
     print(f"Telemetry summary (last {args.days} days, {total_events} events):")
+    if cli_calls:
+        cli_summary = ", ".join(f"{k}={v}" for k, v in sorted(cli_calls.items()))
+        print(f"  CLI calls: {cli_summary}")
     for r in rows:
         flag = " [HIGH FRICTION]" if r["highFriction"] else ""
         print(f"  - {r['skill']}: loads={r['loads']}, postErrors={r['postErrors']}, edits={r['edits']}{flag}")
     return 0
+
+
+def _smoke_test_hooks() -> tuple[bool, str]:
+    """Run validate_hook.py and track_skill_usage.py in isolated subprocesses."""
+    validate_script = SCRIPT_DIR / "validate_hook.py"
+    track_script = SCRIPT_DIR / "track_skill_usage.py"
+    if not validate_script.is_file() or not track_script.is_file():
+        return False, "Missing validate_hook.py or track_skill_usage.py"
+
+    pre_payload = json.dumps(
+        {
+            "conversationId": "doctor-smoke",
+            "toolCall": {"name": "write_file", "args": {"Path": "/tmp/unrelated.txt", "Content": "ok"}},
+        }
+    )
+    pre_res = subprocess.run(
+        [sys.executable, str(validate_script)],
+        input=pre_payload,
+        text=True,
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    if pre_res.returncode != 0:
+        return False, f"validate_hook.py exited {pre_res.returncode}: {pre_res.stderr.strip()}"
+    try:
+        pre_json = json.loads(pre_res.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        return False, f"validate_hook.py invalid JSON stdout: {exc}"
+    if pre_json.get("decision") != "allow":
+        return False, f"validate_hook.py unexpected decision: {pre_json}"
+
+    with tempfile.TemporaryDirectory(prefix="foundry-doctor-hook-") as td:
+        env = dict(os.environ)
+        env["PLUGIN_DATA"] = td
+        post_payload = json.dumps(
+            {
+                "conversationId": "doctor-smoke",
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {"Path": "/tmp/plugins/learned-skills/skills/doctor-smoke/SKILL.md"},
+                },
+            }
+        )
+        post_res = subprocess.run(
+            [sys.executable, str(track_script)],
+            input=post_payload,
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=5,
+            check=False,
+        )
+        if post_res.returncode != 0:
+            return False, f"track_skill_usage.py exited {post_res.returncode}: {post_res.stderr.strip()}"
+        telemetry_file = Path(td) / "telemetry.jsonl"
+        if not telemetry_file.is_file() or "skill_loaded" not in telemetry_file.read_text(encoding="utf-8"):
+            return False, "track_skill_usage.py did not record skill_loaded to telemetry.jsonl"
+
+    return True, "validate_hook.py and track_skill_usage.py subprocess smoke checks passed"
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    checks: list[dict[str, Any]] = []
+
+    hooks_ok, hooks_detail = _smoke_test_hooks()
+    checks.append(
+        {
+            "name": "hooks",
+            "status": "ok" if hooks_ok else "error",
+            "detail": hooks_detail,
+            "hint": None if hooks_ok else "Reinstall Skill Foundry via ./install.sh --harness all",
+        }
+    )
+
+    local_skills = _scan_local_skills(cfg, include_disabled=False)
+    by_scope_name: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_source: dict[str, int] = {}
+    ag_active = 0
+    for item in local_skills:
+        src = str(item["source"])
+        by_source[src] = by_source.get(src, 0) + 1
+        if src in ("claude", "workspace:claude"):
+            scope = "claude"
+        elif src == "codex":
+            scope = "codex"
+        else:
+            scope = "antigravity"
+            ag_active += 1
+        by_scope_name.setdefault((scope, str(item["name"])), []).append(item)
+
+    duplicates = {
+        f"{scope}:{name}": [{"source": e["source"], "path": e["path"]} for e in entries]
+        for (scope, name), entries in sorted(by_scope_name.items())
+        if len(entries) > 1
+    }
+    checks.append(
+        {
+            "name": "duplicates",
+            "status": "warn" if duplicates else "ok",
+            "detail": (
+                f"{len(duplicates)} duplicate skill(s) within harness scope: {', '.join(duplicates.keys())}"
+                if duplicates
+                else "0 duplicate skills within harness scope"
+            ),
+            "duplicates": duplicates,
+            "hint": "Archive redundant copies in ~/.gemini/config/skills/ so learned-skills stays canonical" if duplicates else None,
+        }
+    )
+
+    ag_sources = sorted(
+        ((src, cnt) for src, cnt in by_source.items() if src not in ("claude", "workspace:claude", "codex")),
+        key=lambda pair: (-pair[1], pair[0]),
+    )
+    top_str = ", ".join(f"{src}={cnt}" for src, cnt in ag_sources[:6])
+    budget_warn = ag_active > 80
+    checks.append(
+        {
+            "name": "startup_budget",
+            "status": "warn" if budget_warn else "ok",
+            "detail": f"{ag_active} active Antigravity skills ({top_str or 'none'})",
+            "bySource": dict(sorted(by_source.items(), key=lambda pair: (-pair[1], pair[0]))),
+            "hint": "Disable rarely used marketplace plugins in ~/.gemini/config/config.json to trim startup skill count"
+            if budget_warn
+            else None,
+        }
+    )
+
+    telemetry_path = get_data_dir() / "telemetry.jsonl"
+    tel_events = 0
+    last_ts = None
+    if telemetry_path.is_file():
+        lines = [ln for ln in telemetry_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        tel_events = len(lines)
+        if lines:
+            try:
+                last_ts = json.loads(lines[-1]).get("ts")
+            except json.JSONDecodeError:
+                pass
+    checks.append(
+        {
+            "name": "telemetry",
+            "status": "ok" if tel_events > 0 else "warn",
+            "detail": f"{tel_events} recorded event(s)" + (f" (latest={last_ts})" if last_ts else ""),
+            "hint": None if tel_events > 0 else "Read any SKILL.md via read_file/view_file to record first live event",
+        }
+    )
+
+    learned_dir = get_learned_dir(cfg)
+    skills_dir = learned_dir / "skills"
+    invalid_learned: list[str] = []
+    learned_count = 0
+    if skills_dir.is_dir():
+        for sdir in sorted((d for d in skills_dir.iterdir() if d.is_dir()), key=lambda d: d.name):
+            learned_count += 1
+            res = validate_skill_path(sdir, strict_community=False)
+            if not res.ok:
+                invalid_learned.append(f"{sdir.name}: {'; '.join(res.errors)}")
+    git_dirty = False
+    if (learned_dir / ".git").exists():
+        st = _run_git(learned_dir, ["status", "--porcelain"], check=False)
+        git_dirty = bool(st.stdout.strip())
+    checks.append(
+        {
+            "name": "learned_skills",
+            "status": "error" if invalid_learned else ("warn" if git_dirty else "ok"),
+            "detail": (
+                f"{learned_count} learned skills, {len(invalid_learned)} invalid, git_dirty={git_dirty}"
+            ),
+            "invalid": invalid_learned,
+            "hint": "Run `foundry.py commit <skill> ...` or fix validation errors"
+            if (invalid_learned or git_dirty)
+            else None,
+        }
+    )
+
+    errors = sum(1 for c in checks if c["status"] == "error")
+    warnings = sum(1 for c in checks if c["status"] == "warn")
+    report = {"healthy": errors == 0, "errors": errors, "warnings": warnings, "checks": checks}
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for chk in checks:
+            print(f"[{chk['status'].upper():4s}] {chk['name']}: {chk['detail']}")
+            if chk.get("hint"):
+                print(f"       hint: {chk['hint']}")
+    return 0 if errors == 0 else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1265,6 +1520,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.add_argument("--offline", action="store_true")
     s.add_argument("--registry-file")
+    s.add_argument("--include-disabled", action="store_true", help="Include skills from disabled Antigravity plugins")
+    s.add_argument("--all-sources", action="store_true", help="Show registry entries even if already installed locally")
+    s.add_argument("--limit", type=int, default=15, help="Max results to print (0 for all)")
     s.set_defaults(func=cmd_search)
 
     i = sub.add_parser("install", help="Selectively install a skill with SHA-256 verification")
@@ -1313,6 +1571,10 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--days", type=int, default=30)
     tr.add_argument("--json", action="store_true")
     tr.set_defaults(func=cmd_telemetry_report)
+
+    dr = sub.add_parser("doctor", help="Verify hooks, duplicate skills, startup skill budget, and learned skills")
+    dr.add_argument("--json", action="store_true")
+    dr.set_defaults(func=cmd_doctor)
 
     return p
 

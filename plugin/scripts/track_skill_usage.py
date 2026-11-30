@@ -6,13 +6,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SKILL_MD_RE = re.compile(r"(?:^|/)(learned-skills|registry|\.agents|plugins/[^/]+|config)/skills/([^/]+)/SKILL\.md$")
+SKILL_MD_RE = re.compile(
+    r"(?:^|/)(learned-skills|registry|\.agents|\.claude|\.codex|builtin|plugins/[^/]+|config)/skills/([^/]+)/SKILL\.md$"
+)
 LEARNED_EDIT_RE = re.compile(r"(?:^|/)learned-skills/skills/([^/]+)/(.+)$")
+FOUNDRY_CMD_RE = re.compile(
+    r"foundry\.py\s+(config|registry|search|install|validate|commit|sync|contribute|build-index|telemetry-report|doctor)\b"
+)
 READ_TOOLS = {"read_file", "view_file"}
 MUTATION_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
 SESSION_MAX_AGE_SECS = 7 * 24 * 3600
@@ -41,6 +47,12 @@ def _classify_source(norm_path: str) -> str:
         return "registry"
     if "/.agents/skills/" in norm_path:
         return "workspace"
+    if "/.claude/skills/" in norm_path:
+        return "claude"
+    if "/.codex/skills/" in norm_path:
+        return "codex"
+    if "/builtin/skills/" in norm_path:
+        return "builtin"
     return "plugin"
 
 
@@ -136,6 +148,21 @@ def process_post_tool_use(payload: Any, data_dir: Path | None = None) -> None:
                     "skill": skill_name,
                     "relPath": rel_path,
                     "tool": tool_name,
+                },
+            )
+            return
+
+    if tool_name == "run_command" and not error_msg:
+        cmd_line = str(args.get("CommandLine") or args.get("command") or "")
+        fm = FOUNDRY_CMD_RE.search(cmd_line)
+        if fm:
+            _append_event(
+                telemetry_path,
+                {
+                    "event": "foundry_cli",
+                    "ts": _utc_now(),
+                    "conversationId": cid,
+                    "subcommand": fm.group(1),
                 },
             )
             return

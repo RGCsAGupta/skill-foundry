@@ -53,11 +53,12 @@ Read the full architecture & roadmap in [`docs/FEDERATION_RFC.md`](./docs/FEDERA
 FOUNDRY="python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py"
 
 $FOUNDRY config --opt-in-contribute true --opt-in-auto-sync true
-$FOUNDRY search "app icon"                  # Search local + federated registries
+$FOUNDRY search "app icon"                  # Search active local + federated registries (--limit 15)
+$FOUNDRY doctor                             # Verify hooks, duplicate skills, startup budget & learned skills
 $FOUNDRY install human-centered-product-design
 $FOUNDRY validate path/to/skill --strict-community
 $FOUNDRY commit my-skill --kind fix --summary "Fix iOS RGB export gate"
-$FOUNDRY telemetry-report --days 30         # Review load counts & post-load error friction
+$FOUNDRY telemetry-report --days 30         # Review load counts, CLI calls & post-load error friction
 $FOUNDRY sync [--apply] [--force]           # Protects committed local evolutions by default
 $FOUNDRY contribute my-skill --dry-run      # Prints full unified diff + PII warnings
 ```

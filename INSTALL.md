@@ -32,6 +32,7 @@ python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py registry add m
 
 ```bash
 python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py config --show
+python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py doctor
 python3 ~/.gemini/config/plugins/skill-foundry/scripts/foundry.py search "design" --offline
 ```
 (In Claude/Codex-only installs, use `~/.claude/skills/skill-foundry/scripts/foundry.py` or `~/.codex/skills/skill-foundry/scripts/foundry.py`.)

@@ -8,7 +8,7 @@ description: >-
 license: MIT
 metadata:
   author: VAMFI
-  version: "1.2.0"
+  version: "1.2.2"
   tags: [meta, skill-foundry, cross-harness, federation, orchestrator]
 ---
 

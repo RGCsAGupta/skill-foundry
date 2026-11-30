@@ -1,7 +1,7 @@
 {
   "name": "skill-foundry",
   "displayName": "Skill Foundry",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Harness-agnostic, self-evolving skill engine and federated registry (local -> org -> partner -> public): discovers missing skills, distills primary-source workflows, enforces SHA-256 & safety gates, and shares vetted improvements via PRs.",
   "author": {
     "name": "VAMFI",

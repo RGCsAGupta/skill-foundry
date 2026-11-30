@@ -220,6 +220,63 @@ class TestHooks(unittest.TestCase):
             self.assertEqual(events[0]["source"], "learned")
             self.assertEqual(events[2]["activeSkills"], ["demo-skill"])
 
+    def test_post_tool_subprocess_stdin_smoke_and_foundry_cli_tracking(self) -> None:
+        import os
+        import subprocess
+
+        track_script = SCRIPTS_DIR / "track_skill_usage.py"
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["PLUGIN_DATA"] = td
+
+            load_payload = json.dumps(
+                {
+                    "conversationId": "conv-subproc",
+                    "toolCall": {
+                        "name": "read_file",
+                        "args": {"Path": "/tmp/.claude/skills/demo-skill/SKILL.md"},
+                    },
+                }
+            )
+            res1 = subprocess.run(
+                [sys.executable, str(track_script)],
+                input=load_payload,
+                text=True,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            self.assertEqual(res1.stdout.strip(), "{}")
+
+            cli_payload = json.dumps(
+                {
+                    "conversationId": "conv-subproc",
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "python3 foundry.py search testing"},
+                    },
+                }
+            )
+            res2 = subprocess.run(
+                [sys.executable, str(track_script)],
+                input=cli_payload,
+                text=True,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+
+            events = [
+                json.loads(line)
+                for line in (Path(td) / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual([e["event"] for e in events], ["skill_loaded", "foundry_cli"])
+            self.assertEqual(events[0]["source"], "claude")
+            self.assertEqual(events[1]["subcommand"], "search")
+
 
 if __name__ == "__main__":
     unittest.main()

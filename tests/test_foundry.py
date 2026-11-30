@@ -353,6 +353,55 @@ class TestFoundryCLI(unittest.TestCase):
         self.assertEqual(meta_after["upstream_ref"], "")
         self.assertIn("Floating v2 rule", (installed_dir / "SKILL.md").read_text(encoding="utf-8"))
 
+    def test_search_skips_disabled_plugins_and_doctor_reports_health(self) -> None:
+        ag_cfg = self.root / "ag_config.json"
+        ag_cfg.write_text(
+            json.dumps(
+                {
+                    "plugins": {
+                        "disabled-plug": {"enabled": False},
+                        "enabled-plug": {"enabled": True},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_ag_cfg = os.environ.get("ANTIGRAVITY_CONFIG_JSON")
+        os.environ["ANTIGRAVITY_CONFIG_JSON"] = str(ag_cfg)
+        try:
+            # _load_disabled_antigravity_plugins reads ANTIGRAVITY_CONFIG_JSON
+            self.assertEqual(foundry._load_disabled_antigravity_plugins(), {"disabled-plug"})
+
+            # Install a valid learned skill so doctor checks learned_skills & hooks
+            self._create_registry_skill("api-contract-check", SKILL_A)
+            foundry.main(["build-index", str(self.registry_dir)])
+            self.assertEqual(foundry.main(["install", "api-contract-check", "--registry-dir", str(self.registry_dir)]), 0)
+
+            # Search with --limit 1 and offline registry-file
+            buf_search = io.StringIO()
+            with redirect_stdout(buf_search):
+                rc_s = foundry.main(
+                    ["search", "openapi", "--json", "--limit", "1", "--registry-file", str(self.registry_dir / "index.json")]
+                )
+            self.assertEqual(rc_s, 0)
+            s_data = json.loads(buf_search.getvalue())
+            self.assertEqual(len(s_data["matches"]), 1)
+            self.assertEqual(s_data["matches"][0]["source"], "learned")
+
+            buf_doc = io.StringIO()
+            with redirect_stdout(buf_doc):
+                rc_d = foundry.main(["doctor", "--json"])
+            self.assertEqual(rc_d, 0)
+            rep = json.loads(buf_doc.getvalue())
+            self.assertTrue(rep["healthy"])
+            hooks_chk = next(c for c in rep["checks"] if c["name"] == "hooks")
+            self.assertEqual(hooks_chk["status"], "ok")
+        finally:
+            if old_ag_cfg is None:
+                os.environ.pop("ANTIGRAVITY_CONFIG_JSON", None)
+            else:
+                os.environ["ANTIGRAVITY_CONFIG_JSON"] = old_ag_cfg
+
     def _create_skill_at(self, sdir: Path, content: str) -> Path:
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "SKILL.md").write_text(content, encoding="utf-8")
