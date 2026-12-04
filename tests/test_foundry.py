@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "plugin" / "scripts"
@@ -44,12 +45,20 @@ def _init_git_repo(path: Path) -> None:
 class TestFoundryCLI(unittest.TestCase):
     def setUp(self) -> None:
         self._old_plugin_data = os.environ.get("PLUGIN_DATA")
+        self._old_home = os.environ.get("HOME")
+        self._old_cwd = Path.cwd()
         self._td = tempfile.TemporaryDirectory()
         self.root = Path(self._td.name)
+        self.fake_home = self.root / "home"
+        self.fake_home.mkdir()
+        self.work_cwd = self.root / "work"
+        self.work_cwd.mkdir()
         self.data_dir = self.root / "plugin_data"
         self.learned_dir = self.root / "learned-skills"
         self.registry_dir = self.root / "registry"
+        os.environ["HOME"] = str(self.fake_home)
         os.environ["PLUGIN_DATA"] = str(self.data_dir)
+        os.chdir(self.work_cwd)
 
         (self.learned_dir / "skills").mkdir(parents=True)
         _init_git_repo(self.learned_dir)
@@ -60,6 +69,11 @@ class TestFoundryCLI(unittest.TestCase):
         foundry.main(["config", "--learned-dir", str(self.learned_dir)])
 
     def tearDown(self) -> None:
+        os.chdir(self._old_cwd)
+        if self._old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._old_home
         if self._old_plugin_data is None:
             os.environ.pop("PLUGIN_DATA", None)
         else:
@@ -185,10 +199,14 @@ class TestFoundryCLI(unittest.TestCase):
     def test_telemetry_report_aggregates_friction(self) -> None:
         tfile = self.data_dir / "telemetry.jsonl"
         tfile.parent.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc)
+        ts0 = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        ts1 = (now - timedelta(hours=1, minutes=59)).isoformat().replace("+00:00", "Z")
+        ts2 = (now - timedelta(hours=1, minutes=58)).isoformat().replace("+00:00", "Z")
         events = [
-            {"event": "skill_loaded", "ts": "2026-11-29T10:00:00Z", "skill": "api-contract-check", "source": "learned"},
-            {"event": "tool_error_after_skill", "ts": "2026-11-29T10:01:00Z", "activeSkills": ["api-contract-check"], "tool": "run_command", "error": "boom"},
-            {"event": "tool_error_after_skill", "ts": "2026-11-29T10:02:00Z", "activeSkills": ["api-contract-check"], "tool": "run_command", "error": "boom2"},
+            {"event": "skill_loaded", "ts": ts0, "skill": "api-contract-check", "source": "learned"},
+            {"event": "tool_error_after_skill", "ts": ts1, "activeSkills": ["api-contract-check"], "tool": "run_command", "error": "boom"},
+            {"event": "tool_error_after_skill", "ts": ts2, "activeSkills": ["api-contract-check"], "tool": "run_command", "error": "boom2"},
         ]
         tfile.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
 
@@ -198,6 +216,7 @@ class TestFoundryCLI(unittest.TestCase):
         self.assertEqual(rc, 0)
         rep = json.loads(buf.getvalue())
         self.assertEqual(rep["totalEvents"], 3)
+        self.assertEqual(rep["skills"][0]["skill"], "api-contract-check")
         self.assertTrue(rep["skills"][0]["highFriction"])
 
     def test_invalid_skill_name_rejected_before_path_join(self) -> None:
@@ -372,10 +391,55 @@ class TestFoundryCLI(unittest.TestCase):
             # _load_disabled_antigravity_plugins reads ANTIGRAVITY_CONFIG_JSON
             self.assertEqual(foundry._load_disabled_antigravity_plugins(), {"disabled-plug"})
 
+            # Create real enabled vs disabled plugin skills under isolated fake_home
+            plugins_root = self.fake_home / ".gemini" / "config" / "plugins"
+            self._create_skill_at(
+                plugins_root / "enabled-plug" / "skills" / "enabled-only-skill",
+                SKILL_A.replace("name: api-contract-check", "name: enabled-only-skill").replace(
+                    "tags: [api, openapi, testing]", "tags: [api, plugcheck]"
+                ),
+            )
+            self._create_skill_at(
+                plugins_root / "disabled-plug" / "skills" / "disabled-only-skill",
+                SKILL_A.replace("name: api-contract-check", "name: disabled-only-skill").replace(
+                    "tags: [api, openapi, testing]", "tags: [api, plugcheck]"
+                ),
+            )
+
             # Install a valid learned skill so doctor checks learned_skills & hooks
             self._create_registry_skill("api-contract-check", SKILL_A)
             foundry.main(["build-index", str(self.registry_dir)])
             self.assertEqual(foundry.main(["install", "api-contract-check", "--registry-dir", str(self.registry_dir)]), 0)
+
+            # Default search must include enabled-only-skill and skip disabled-only-skill
+            buf_plug = io.StringIO()
+            with redirect_stdout(buf_plug):
+                rc_plug = foundry.main(
+                    ["search", "plugcheck", "--json", "--offline", "--registry-file", str(self.registry_dir / "index.json")]
+                )
+            self.assertEqual(rc_plug, 0)
+            plug_names = [m["name"] for m in json.loads(buf_plug.getvalue())["matches"]]
+            self.assertIn("enabled-only-skill", plug_names)
+            self.assertNotIn("disabled-only-skill", plug_names)
+
+            # --include-disabled must surface both
+            buf_all = io.StringIO()
+            with redirect_stdout(buf_all):
+                rc_all = foundry.main(
+                    [
+                        "search",
+                        "plugcheck",
+                        "--json",
+                        "--offline",
+                        "--include-disabled",
+                        "--registry-file",
+                        str(self.registry_dir / "index.json"),
+                    ]
+                )
+            self.assertEqual(rc_all, 0)
+            all_names = [m["name"] for m in json.loads(buf_all.getvalue())["matches"]]
+            self.assertIn("enabled-only-skill", all_names)
+            self.assertIn("disabled-only-skill", all_names)
 
             # Search with --limit 1 and offline registry-file
             buf_search = io.StringIO()
